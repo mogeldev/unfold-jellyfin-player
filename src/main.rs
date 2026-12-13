@@ -377,7 +377,8 @@ fn serve(root: &std::path::Path, req: Request<Vec<u8>>) -> Response<Cow<'static,
         Some("png") => "image/png",
         _ => "application/octet-stream",
     };
-    let body = (!path.split('/').any(|p| p == ".." || p.contains('\\'))).then(|| std::fs::read(root.join(path)).ok()).flatten();
+    // ':' too: root.join("C:/…") would replace the root with an absolute path
+    let body = (!path.split('/').any(|p| p == ".." || p.contains(['\\', ':']))).then(|| std::fs::read(root.join(path)).ok()).flatten();
     match body {
         Some(b) => Response::builder().header("Content-Type", mime).body(Cow::Owned(b)).unwrap(),
         None => Response::builder().status(404).body(Cow::Borrowed(&[][..])).unwrap(),
@@ -440,6 +441,10 @@ fn main() {
         .with_initialization_script(shim)
         .with_custom_protocol("unfold".into(), move |_id, req| serve(&root, req))
         .with_ipc_handler(move |req| {
+            // only our own page may call the backend (uri = URL of the page that posted)
+            if req.uri().host() != Some("unfold.localhost") {
+                return;
+            }
             let Ok(msg) = serde_json::from_str::<Value>(req.body()) else { return };
             if let Some(done) = msg["done"].as_u64() {
                 if let Some(tx) = ipc_app.waiters.lock().unwrap().remove(&done) {
@@ -494,4 +499,17 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_stays_in_root() {
+        let get = |p: &str| serve(std::path::Path::new("web"), Request::builder().uri(format!("http://unfold.localhost{p}")).body(vec![]).unwrap()).status();
+        assert_eq!(get("/index.html"), 200);
+        assert_eq!(get("/../Cargo.toml"), 404);
+        assert_eq!(get("/C:/Windows/win.ini"), 404);
+    }
 }
