@@ -11,7 +11,7 @@ android {
         minSdk 24
         // shortcut: 34 keeps the system bars outside the WebView; 35+ draws edge to edge and needs inset handling first
         targetSdk 34
-        versionCode 6
+        versionCode 7
         versionName appVersion
     }
     buildFeatures { buildConfig true } // VERSION_NAME for MainActivity.version()
