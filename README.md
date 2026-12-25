@@ -3,6 +3,7 @@
 A lean desktop player for [Jellyfin](https://jellyfin.org). It only shows your library; playback is done by an embedded mpv (libmpv). No video code of its own, no transcoding.
 
 - 5 columns: libraries → content → details → episodes → tracks / play
+- Several files for one title (e.g. 2160p and 1080p): pick the version, each with its own video, audio and subtitle tracks
 - Search (`/`), A–Z letter bar, full keyboard control
 - Themes: terminal, nord, blueprint
 - Languages: English, German, French, Spanish, Portuguese (Portugal and Brazil), Chinese (Simplified and Traditional). Translations are welcome: copy `web/locales/en.js`, translate the values and add a `<script>` line in `web/index.html`
