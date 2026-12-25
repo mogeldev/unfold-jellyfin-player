@@ -1,14 +1,11 @@
-// Frontend: 5 columns. Data comes through api (window.pywebview.api → src/main.rs on Windows, web/webapi.js on Android, MOCK in the browser).
+// Frontend: 5 columns. Data comes from web/webapi.js (Windows and Android) or web/mock.js (browser preview).
 (async () => {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const hue = s => [...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
 
-  // Backend: pywebview in the app; the browser preview opens index.html#mock (web/mock.js)
-  // Android: web/webapi.js
-  const raw = location.hash === '#mock' ? window.MOCK : window.WEBAPI || await new Promise(res => {
-    if (window.pywebview && window.pywebview.api) return res(window.pywebview.api);
-    window.addEventListener('pywebviewready', () => res(window.pywebview.api));
-  });
+  // The browser preview without a server opens index.html#mock
+  const raw = location.hash === '#mock' ? window.MOCK : window.WEBAPI;
+  if (!raw) return;
   const t = (k, v) => I18N.t(k, v);
   // Touch: the window cannot follow the columns (Android), so #app scrolls sideways instead (base.css: html.touch)
   const touch = !raw.fit_window;
@@ -135,9 +132,11 @@
       if (!v) return false;
       p = { proto: v.proto, host: v.host, port: v.port, user: v.user };
       if (v.__lang) { await setLang(v.__lang); error = ''; continue; } // rebuild the dialog in the new language, keeping the input
-      const [, host, path] = v.host.trim().replace(/^https?:\/\//i, '').match(/^([^\/:]*)[^\/]*(.*)$/); // path: server behind a base URL (host/jellyfin)
-      const port = v.port.trim();
-      try { await call('login', `${v.proto}://${host}${port ? ':' + port : ''}${path}`, v.user, v.password); return true; } catch (e) { error = e.message; }
+      // A full address in the server box wins over the protocol box: a pasted https:// must never be sent as http
+      const box = v.host.trim(), typed = /^https?(?=:\/\/)/i.exec(box)?.[0].toLowerCase();
+      const [, host, own, path] = box.replace(/^https?:\/\//i, '').match(/^([^\/:]*)(:\d+)?[^\/]*(.*)$/); // path: server behind a base URL (host/jellyfin)
+      const port = own || (typed === 'https' || !v.port.trim() ? '' : ':' + v.port.trim()); // the port box starts with 8096, an http port
+      try { await call('login', `${typed || v.proto}://${host}${port}${path}`, v.user, v.password); return true; } catch (e) { error = e.message; }
     }
   }
 
@@ -146,22 +145,41 @@
   // Search: runs across all libraries, results appear in column 2 instead of the library list
   let searchOn = false, query = '', searching = false, focusSearch = false, searchToken = 0, searchTimer;
   let letter = null; // active letter filter ('0-9', 'A'…'Z', '…') in the library list
-  let libs = [], lib = -1, items = [], it = null, si = 0, ei = 0, sel = { ver: 0, v: 0, a: 0, s: 0 };
+  let libs = [], lib = -1, items = [], it = null, si = 0, ei = 0, sel = { ver: 0, v: 0, a: 0, s: null };
+  let nav = 0; // counts what the user opens: an answer for something older is dropped
   const target = () => it.type === 'movie' ? it : it.seasons[si].eps[ei];
-  const resetSel = () => { sel = { ver: 0, v: 0, a: 0, s: 0 }; };
+  const resetSel = () => { sel = { ver: 0, v: 0, a: 0, s: null }; }; // s: filled in with the tracks
+  const unplayable = d => d.type === 'series' && !d.seasons.length;
   function pick() {
     si = 0; ei = 0; resetSel();
     if (it.type !== 'series') return;
-    outer: for (let s = 0; s < it.seasons.length; s++)
-      for (let e = 0; e < it.seasons[s].eps.length; e++)
-        if (!it.seasons[s].eps[e].seen) { si = s; ei = e; break outer; }
+    // the first unwatched episode; specials (season 0) only when nothing else is left
+    const order = [...it.seasons.keys()].sort((a, b) => !it.seasons[a].n - !it.seasons[b].n);
+    si = order[0];
+    for (const s of order) {
+      const e = it.seasons[s].eps.findIndex(x => !x.seen);
+      if (e >= 0) { si = s; ei = e; return; }
+    }
   }
   // Episodes come without tracks (long series stay fast): load them for the selected episode; also for another version of the title
-  const ensureTracks = async () => { const c = target(); if (c.st?.ver !== sel.ver) c.st = await call('tracks', c.id, sel.ver); };
-  const selectItem = guard(async i => { it = await call('detail', items[i].id); pick(); await ensureTracks(); render(); });
+  const ensureTracks = async () => {
+    const c = target(), ver = sel.ver, st = c.st?.ver === ver ? c.st : await call('tracks', c.id, ver);
+    if (c !== target() || ver !== sel.ver) return; // something else was chosen meanwhile
+    c.st = st;
+    sel.s ??= st.sd; // no subtitle chosen yet: the server's default for this user
+  };
+  const selectItem = guard(async i => {
+    const tok = ++nav, d = await call('detail', items[i].id);
+    if (tok !== nav) return;
+    if (unplayable(d)) return say(t('no_results'));
+    it = d; pick(); await ensureTracks(); render();
+  });
   const selectLib = guard(async i => {
-    searchOn = false; query = ''; searchToken++; letter = null;
-    lib = i; items = await call('items', libs[i].id); it = null;
+    const tok = ++nav;
+    searchToken++; searching = false; // a search still under way must not replace the library list
+    const list = await call('items', libs[i].id);
+    if (tok !== nav) return;
+    searchOn = false; query = ''; letter = null; lib = i; items = list; it = null;
     render();
   });
 
@@ -179,11 +197,11 @@
     } finally { if (tok === searchToken) { searching = false; refreshList(); } }
   });
   function openSearch() {
-    searchOn = true; query = ''; lib = -1; items = []; it = null; focusSearch = true; fcol = 'c2';
+    nav++; searchOn = true; query = ''; lib = -1; items = []; it = null; focusSearch = true; fcol = 'c2';
     render();
   }
   function closeSearch() {
-    searchOn = false; query = ''; items = []; it = null; searchToken++; fcol = 'c1';
+    nav++; searchOn = false; query = ''; items = []; it = null; searchToken++; fcol = 'c1';
     render();
   }
   app.addEventListener('input', e => {
@@ -253,9 +271,12 @@
     app.querySelector('[data-fs]')?.classList.toggle('swon', fsOn);
     const back = pageBack(frame);
     if (!it) return back;
-    const keep = { si, ei, sel };
+    const keep = { si, ei, sel }, tok = nav;
     const [d, list] = await Promise.all([call('detail', it.id), listItems(), back]);
-    it = d; items = list; ({ si, ei, sel } = keep); await ensureTracks(); render();
+    if (tok !== nav) return; // something else was opened in the meantime (external player)
+    items = list; it = unplayable(d) ? null : d;
+    if (it) { ({ si, ei, sel } = keep); await ensureTracks(); }
+    render();
   });
 
   // ---- Render ----
@@ -266,18 +287,20 @@
     return /[A-Z]/.test(c) ? c : /[0-9]/.test(c) ? '0-9' : '…';
   };
   const AZ = ['0-9', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+  // The name the server sorts by ("The Matrix" → "matrix"), so that the letters fit the order of the list
+  const sortName = x => x.sort || x.name;
   // Filter bar 0-9, A–Z: groups without entries are dimmed, “…” appears only when needed
   function azHtml() {
-    const have = new Set(items.map(x => bucket(x.name)));
+    const have = new Set(items.map(x => bucket(sortName(x))));
     return `<div class="az">${(have.has('…') ? [...AZ, '…'] : AZ).map(k =>
       `<a class="az-k${have.has(k) ? '' : ' off'}${k === letter ? ' on' : ''}" data-az="${k}">${k}</a>`).join('')}</div>`;
   }
-  const shownCount = () => letter ? items.filter(x => bucket(x.name) === letter).length : items.length;
+  const shownCount = () => letter ? items.filter(x => bucket(sortName(x)) === letter).length : items.length;
   function listHtml() {
     if (searchOn && query.trim() && !items.length && !searching) return `<div class="letter">${esc(t('no_results'))}</div>`;
     let last = '';
     return (searchOn || !items.length ? '' : azHtml()) + items.map((x, i) => {
-      const L = bucket(x.name);
+      const L = bucket(sortName(x));
       if (letter && L !== letter) return '';
       const hd = !searchOn && !letter && L !== last ? (last = L, `<div class="letter">${esc(L)}</div>`) : '';
       return hd + `<a class="item${it && x.id === it.id ? ' on' : ''}${x.seen ? ' seen' : ''}" data-item="${i}"><span>${esc(x.name)}</span><span class="mark">${x.type === 'series' ? t('series') : esc(x.year)}</span></a>`;
@@ -367,7 +390,8 @@
     if (k === 'ArrowLeft' || k === 'ArrowRight') {
       e.preventDefault();
       fcol = cols[Math.max(0, Math.min(cols.length - 1, cols.indexOf(fcol) + (k === 'ArrowRight' ? 1 : -1)))];
-      render(); return;
+      app.querySelectorAll('.col').forEach(c => c.classList.toggle('focus', c.classList.contains(fcol))); // nothing else changes
+      return;
     }
     if (k === 'Enter') { e.preventDefault(); app.querySelector('[data-play]')?.click(); return; }
     if (!attr) return;
@@ -376,7 +400,7 @@
     if (k === 'ArrowDown') i = Math.min(els.length - 1, i + 1);
     else if (k === 'ArrowUp') i = Math.max(0, i - 1);
     else if (fcol === 'c2' && k.length === 1 && /\p{L}/u.test(k)) {
-      i = items.findIndex(x => x.name.toUpperCase().startsWith(k.toUpperCase()));
+      i = els.findIndex(x => sortName(items[x.dataset.item]).toUpperCase().startsWith(k.toUpperCase())); // among the rows shown
       if (i < 0) return;
     } else return;
     e.preventDefault(); keynav = true; els[i]?.click();
@@ -498,7 +522,8 @@
         else if (v.__out) await call('logout');
         else if (!(await login({ server: st.server }, true))) return;
         if (!(await call('state')).logged_in) await login();
-        libs = await call('libraries'); lib = -1; items = []; it = null; searchOn = false; query = ''; render();
+        nav++; lib = -1; items = []; it = null; searchOn = false; query = '';
+        libs = await guard(call)('libraries') || []; render(); // unreachable server: still draw, "Account" must stay usable
         return;
       } else {
         const EMB = t('play_embedded'), EXT = t('play_external');
@@ -540,7 +565,7 @@
     const st = await call('state');
     I18N.set(st.lang || I18N.detect()); // saved language, otherwise the system language
     if (!st.logged_in) await login(st);
-    libs = await call('libraries');
+    libs = await guard(call)('libraries') || []; // unreachable server: still draw, "Account" must stay usable
     render();
   })();
 })();

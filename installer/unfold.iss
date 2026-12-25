@@ -1,6 +1,7 @@
 ; Inno Setup script. Needs dist\Unfold (tools\build.ps1). Build with tools\make_installer.ps1
 #define AppName "Unfold – Jellyfin Player"
-#define AppVersion "0.5.3"
+; The version of the exe, which comes from Cargo.toml
+#define AppVersion GetStringFileInfo("..\dist\Unfold\Unfold.exe", "ProductVersion")
 
 [Setup]
 AppId={{A3F1C2D4-5B6E-4789-8A0B-1C2D3E4F5A6B}

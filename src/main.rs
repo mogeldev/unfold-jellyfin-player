@@ -1,17 +1,17 @@
-//! Unfold – Jellyfin Player: a WebView2 window with the frontend from web/. The frontend calls
-//! window.pywebview.api.<method>(...) (the name stays from the Python version and is shared with Android);
-//! here that is a JS shim that posts {id, m, a} over IPC, every answer is {ok, data} or {ok: false, code|error}.
+//! Unfold – Jellyfin Player: a WebView2 window with the frontend from web/. The page calls
+//! window.pywebview.api.<method>(...) (the name stays from the Python version): a JS shim that posts {id, m, a} over
+//! IPC; every answer is {ok, data} or {ok: false, code|error}. What is asked of Jellyfin is decided in web/webapi.js.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod config;
 mod jellyfin;
 mod mpv;
 mod win;
 
-use jellyfin::{AppError, Jellyfin, Res, TICKS, external_subs, minutes, normalize, streams, text};
+use jellyfin::{AppError, Jellyfin, Res, TICKS, normalize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -26,12 +26,14 @@ use wry::{WebContext, WebViewBuilder, WebViewExtWindows};
 const TITLE: &str = "Unfold – Jellyfin Player";
 const METHODS: &[&str] = &[
     "state", "set_lang", "login", "switch_account", "logout", "save_settings", "set_chrome", "toggle_fullscreen",
-    "snapshot", "fit_window", "libraries", "items", "search", "detail", "tracks", "play",
+    "snapshot", "fit_window", "http", "mpv",
 ];
 
 enum Ev {
     Eval(String),
     ToggleFs,
+    EnterFs,
+    Exit,
     Snapshot(mpsc::Sender<Option<String>>), // image of the page (WebView2 renders it, UI thread only)
     ShowWeb(bool), // WebView2 is composited above the GDI-painted player panel: hide it while the panel is up
 }
@@ -42,6 +44,8 @@ struct App {
     fs: AtomicBool,                // fullscreen on/off
     bg: Mutex<Option<String>>,     // theme colour of the title bar
     playing: AtomicBool,           // one player at a time (e.g. Enter pressed twice while mpv starts)
+    current: Mutex<Option<Arc<mpv::Player>>>,
+    closing: AtomicBool,           // the window was closed while mpv ran: exit after the Stopped report
     hwnd: isize,
     proxy: Mutex<EventLoopProxy<Ev>>,
     waiters: Mutex<HashMap<u64, mpsc::Sender<()>>>,
@@ -58,14 +62,6 @@ fn arg_s(a: &[Value], i: usize) -> String {
 fn arg_i(a: &[Value], i: usize) -> i64 {
     a.get(i).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.parse().ok())).unwrap_or(0)
 }
-fn seen(d: &Value) -> bool {
-    d["UserData"]["Played"] == true
-}
-fn summary(i: &Value) -> Value {
-    json!({"id": i["Id"], "name": i["Name"], "year": i.get("ProductionYear").cloned().unwrap_or(json!("")),
-        "type": if i["Type"] == "Series" { "series" } else { "movie" }, "seen": seen(i)})
-}
-
 impl App {
     fn send(&self, ev: Ev) {
         let _ = self.proxy.lock().unwrap().send_event(ev);
@@ -110,11 +106,12 @@ impl App {
     fn call(self: &Arc<Self>, m: &str, a: &[Value]) -> Res<Value> {
         Ok(match m {
             "state" => {
-                let logged_in = self.jf.lock().unwrap().is_some();
+                let jf = self.jf.lock().unwrap().clone();
                 let c = self.cfg.lock().unwrap();
                 let accounts: Vec<String> = c["accounts"].as_array().into_iter().flatten()
                     .map(|x| format!("{} @ {}", x["user"].as_str().unwrap_or(""), x["server"].as_str().unwrap_or(""))).collect();
-                json!({"logged_in": logged_in, "server": c.get("server").cloned().unwrap_or(json!("")),
+                json!({"logged_in": jf.is_some(), "user_id": jf.as_ref().map(|j| &j.user_id), "device_id": jf.as_ref().map(|j| &j.device_id),
+                    "server": c.get("server").cloned().unwrap_or(json!("")),
                     "user": c.get("user").cloned().unwrap_or(json!("")), "mpv_opts": c.get("mpv_opts").cloned().unwrap_or(json!("")),
                     "embed": c.get("embed").cloned().unwrap_or(json!(true)), "can_embed": true,
                     "lang": c.get("lang").cloned().unwrap_or(json!("")), "active": c.get("active").cloned().unwrap_or(json!(0)),
@@ -203,72 +200,35 @@ impl App {
                 std::thread::spawn(move || win::fit_width(hwnd, px)); // the animation runs in the background
                 Value::Null
             }
-            "libraries" => json!(self.need()?.libraries()?.iter()
-                .filter(|v| matches!(v["CollectionType"].as_str(), Some("movies" | "tvshows" | "homevideos") | None))
-                .map(|v| json!({"id": v["Id"], "name": v["Name"]})).collect::<Vec<_>>()),
-            "items" => json!(self.need()?.items(&arg_s(a, 0))?.iter().map(summary).collect::<Vec<_>>()),
-            "search" => {
-                // across all libraries (movies and series), sorted by relevance on the server
-                let term = arg_s(a, 0).trim().to_string();
-                if term.is_empty() { json!([]) } else { json!(self.need()?.search(&term)?.iter().map(summary).collect::<Vec<_>>()) }
-            }
-            "detail" => self.detail(&arg_s(a, 0))?,
-            "tracks" => streams(&self.need()?.detail(&arg_s(a, 0))?, arg_i(a, 1).max(0) as usize).0, // tracks of one version, loaded when selected
-            "play" => {
+            // web/webapi.js builds the requests; server address and token are added here, so the page never has the token
+            "http" => self.need()?.req(&arg_s(a, 0), &arg_s(a, 1), a.get(2).filter(|b| !b.is_null()).cloned())?,
+            "mpv" => {
                 if self.playing.swap(true, Ordering::SeqCst) {
                     return Ok(json!({})); // already playing or starting: ignore
                 }
                 // the lock is released when mpv stops, or here if starting fails
-                self.play(&arg_s(a, 0), arg_i(a, 1), arg_i(a, 2), arg_i(a, 3), a.get(4).cloned().unwrap_or(Value::Null), arg_i(a, 5).max(0) as usize)
+                self.play(a.first().unwrap_or(&Value::Null), a.get(1).unwrap_or(&Value::Null))
                     .inspect_err(|_| self.playing.store(false, Ordering::SeqCst))?
             }
             _ => return Err(AppError::Other(format!("AttributeError: no method {m}"))),
         })
     }
 
-    fn detail(&self, id: &str) -> Res<Value> {
+    /// p: {path, subs: [path], title, vid, aid, sid, start (s), report}, see start() in web/webapi.js.
+    fn play(self: &Arc<Self>, p: &Value, colors: &Value) -> Res<Value> {
+        // kept for the reports: they go to this account even if another one is chosen meanwhile
         let jf = self.need()?;
-        let d = jf.detail(id)?;
-        let mut base = json!({"id": d["Id"], "name": d["Name"], "year": d.get("ProductionYear").cloned().unwrap_or(json!("")),
-            "ov": text(d["Overview"].as_str().unwrap_or("")), "poster": jf.poster_url(&d), "seen": seen(&d), "min": minutes(&d)});
-        if d["Type"] != "Series" {
-            base["type"] = json!("movie");
-            base["st"] = streams(&d, 0).0;
-            return Ok(base);
+        // paths only: mpv gets nothing but addresses on the signed-in server
+        let url = jf.url(p["path"].as_str().unwrap_or(""))?;
+        let sub_files = p["subs"].as_array().into_iter().flatten().map(|s| jf.url(s.as_str().unwrap_or(""))).collect::<Res<Vec<_>>>()?;
+        let info = p["report"].clone();
+        if !info.is_object() {
+            return Err(AppError::Other("mpv: no report".into()));
         }
-        let mut seasons: std::collections::BTreeMap<i64, Vec<Value>> = Default::default();
-        for e in jf.episodes(id)? {
-            seasons.entry(e["ParentIndexNumber"].as_i64().unwrap_or(0)).or_default().push(json!({
-                "id": e["Id"], "n": e["IndexNumber"].as_i64().unwrap_or(0), "t": e["Name"], "min": minutes(&e), "seen": seen(&e)}));
-        }
-        base["type"] = json!("series");
-        base["seasons"] = json!(seasons.into_iter().map(|(n, mut eps)| {
-            eps.sort_by_key(|x| x["n"].as_i64());
-            json!({"n": n, "eps": eps})
-        }).collect::<Vec<_>>());
-        Ok(base)
-    }
-
-    fn play(self: &Arc<Self>, item_id: &str, v: i64, a: i64, s: i64, colors: Value, ver: usize) -> Res<Value> {
-        let jf = self.need()?;
-        let dto = jf.detail(item_id)?;
-        let (st, ms_id) = streams(&dto, ver);
-        let psid = jf.playback_info(item_id)?["PlaySessionId"].as_str().unwrap_or("").to_string();
-        let url = jf.stream_url(item_id, &ms_id, &psid);
-        let resume = dto["UserData"]["PlaybackPositionTicks"].as_f64().unwrap_or(0.0) / TICKS;
-        let runtime = dto["RunTimeTicks"].as_i64();
-        // mpv counts per track type from 1, in the same order as Jellyfin
-        let n = |k: &str| st[k].as_array().map_or(0, |x| x.len()) as i64;
-        let vid = (n("v") > 0).then(|| (v + 1).to_string());
-        let aid = (n("a") > 0).then(|| (a + 1).to_string());
-        let sid = (n("s") > 1).then(|| if s == n("s") - 1 { "no".to_string() } else { (s + 1).to_string() });
-        // External text subtitles come after the embedded ones and are loaded from the server by mpv
-        let sub_files = external_subs(&dto, ver).iter().map(|(i, f)| jf.subtitle_url(item_id, &ms_id, *i, f)).collect();
-        let mut title = dto["Name"].as_str().unwrap_or("").to_string();
-        if dto["Type"] == "Episode" {
-            title = format!("{} S{}E{} {title}", dto["SeriesName"].as_str().unwrap_or(""),
-                dto["ParentIndexNumber"].as_i64().unwrap_or(0), dto["IndexNumber"].as_i64().unwrap_or(0));
-        }
+        let resume = p["start"].as_f64().unwrap_or(0.0).max(0.0);
+        let runtime = info["RunTimeTicks"].as_f64();
+        let field = |k: &str| p[k].as_str().map(String::from);
+        let (title, vid, aid, sid) = (field("title").unwrap_or_default(), field("vid"), field("aid"), field("sid"));
 
         let slot: Arc<Mutex<Option<Arc<mpv::Player>>>> = Default::default();
         let frame: Arc<Mutex<Option<String>>> = Default::default();
@@ -309,30 +269,34 @@ impl App {
             }
         };
         let progress = {
-            let (jf, id, ms, ps, grab) = (jf.clone(), item_id.to_string(), ms_id.clone(), psid.clone(), grab.clone());
+            let (jf, info, grab) = (jf.clone(), info.clone(), grab.clone());
             move |pos: f64| {
-                if runtime.is_some_and(|r| pos > r as f64 / TICKS - 20.0) {
+                if runtime.is_some_and(|r| pos > r / TICKS - 20.0) {
                     grab(); // fallback when mpv ends by itself (end of file): only needed near the end
                 }
-                jf.report("Progress", &id, &ms, &ps, pos, runtime);
+                jf.report("Progress", &info, pos);
             }
         };
         let stopped = {
-            let (app, jf, id, ms, ps, frame) = (self.clone(), jf.clone(), item_id.to_string(), ms_id.clone(), psid.clone(), frame.clone());
+            let (app, jf, info, frame) = (self.clone(), jf.clone(), info.clone(), frame.clone());
             move |pos: f64| {
                 if wid.is_some() {
                     win::embed_hide(); // fullscreen stays as it currently is
                     app.send(Ev::ShowWeb(true));
                 }
                 app.playing.store(false, Ordering::SeqCst);
-                jf.report("Stopped", &id, &ms, &ps, pos, runtime);
+                jf.report("Stopped", &info, pos);
                 let img = frame.lock().unwrap().clone();
                 app.eval(format!("window.onPlaybackEnded && window.onPlaybackEnded({}, {})", json!(img), app.fs.load(Ordering::SeqCst)));
+                if app.closing.load(Ordering::SeqCst) {
+                    app.send(Ev::Exit);
+                }
             }
         };
-        let on_fs: Option<Box<dyn Fn() + Send>> = wid.map(|_| {
+        let on_fs: Option<Box<dyn Fn(bool) + Send>> = wid.map(|_| {
             let app = self.clone();
-            Box::new(move || app.send(Ev::ToggleFs)) as Box<dyn Fn() + Send>
+            // at the start (option fullscreen=yes) only enter: toggling would leave an app that is already fullscreen
+            Box::new(move |at_start| app.send(if at_start { Ev::EnterFs } else { Ev::ToggleFs })) as Box<dyn Fn(bool) + Send>
         });
         let launch = mpv::Launch {
             url, title, vid, aid, sid, start: resume, wid, sub_files,
@@ -343,11 +307,12 @@ impl App {
                 win::embed_hide();
                 self.send(Ev::ShowWeb(true));
             })?;
+        *self.current.lock().unwrap() = Some(player.clone());
         if let Some(w) = wid {
             *slot.lock().unwrap() = Some(player);
             std::thread::spawn(move || win::enable_input(w));
         }
-        jf.report("", item_id, &ms_id, &psid, resume, runtime); // only once mpv runs, else the server keeps a ghost session
+        jf.report("", &info, resume); // only once mpv runs, else the server keeps a ghost session
         Ok(json!({}))
     }
 }
@@ -360,13 +325,18 @@ fn rpc(r: Res<Value>) -> Value {
     }
 }
 
-/// web/ next to the exe (installed), else the first web/ above it (cargo run from the repository).
-fn web_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.ancestors().skip(1).map(|d| d.join("web")).find(|d| d.join("index.html").is_file()).unwrap_or_else(|| "web".into())
+/// Where lib\ and web\ are looked for: next to the exe (installed). Debug builds (cargo run) also look in the folders
+/// above; a release build must not, because anyone may create C:\lib or C:\web.
+fn app_dirs(exe: &Path) -> impl Iterator<Item = &Path> {
+    exe.ancestors().skip(1).take(if cfg!(debug_assertions) { usize::MAX } else { 1 })
 }
 
-fn serve(root: &std::path::Path, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+fn web_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    app_dirs(&exe).map(|d| d.join("web")).find(|d| d.join("index.html").is_file()).unwrap_or_else(|| exe.with_file_name("web"))
+}
+
+fn serve(root: &Path, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     let mime = match path.rsplit('.').next() {
@@ -415,7 +385,7 @@ fn main() {
     }
     let app = Arc::new(App {
         cfg: Mutex::new(json!({})), jf: Mutex::new(None), fs: AtomicBool::new(false), bg: Mutex::new(None),
-        playing: AtomicBool::new(false), hwnd, proxy: Mutex::new(event_loop.create_proxy()),
+        playing: AtomicBool::new(false), current: Mutex::new(None), closing: AtomicBool::new(false), hwnd, proxy: Mutex::new(event_loop.create_proxy()),
         waiters: Mutex::new(HashMap::new()), next: AtomicU64::new(1),
     });
     let active = cfg["active"].as_i64().unwrap_or(0);
@@ -469,7 +439,24 @@ fn main() {
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                // while mpv runs, quit it first so that the last position still reaches the server; a second
+                // click, or 5 s without an answer, exits anyway
+                if app.playing.load(Ordering::SeqCst) && !app.closing.swap(true, Ordering::SeqCst) {
+                    window.set_visible(false);
+                    if let Some(p) = app.current.lock().unwrap().clone() {
+                        p.command(&["quit"]);
+                    }
+                    let a = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(5));
+                        a.send(Ev::Exit);
+                    });
+                } else {
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(Ev::Exit) => *flow = ControlFlow::Exit,
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => win::embed_layout(),
             Event::UserEvent(Ev::Eval(js)) => {
                 let _ = webview.evaluate_script(&js);
@@ -480,7 +467,8 @@ fn main() {
                 // the hidden page would keep the keyboard focus: the player panel takes it (keys go on to mpv), or give it back
                 if on { let _ = webview.focus(); } else { win::embed_focus(); }
             }
-            Event::UserEvent(Ev::ToggleFs) => {
+            Event::UserEvent(Ev::EnterFs) if app.fs.load(Ordering::SeqCst) => {}
+            Event::UserEvent(Ev::ToggleFs | Ev::EnterFs) => {
                 // fullscreen of the app window (library and playback); the bar of the embedded player follows it
                 let on = !app.fs.load(Ordering::SeqCst);
                 window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
@@ -507,7 +495,7 @@ mod tests {
 
     #[test]
     fn serve_stays_in_root() {
-        let get = |p: &str| serve(std::path::Path::new("web"), Request::builder().uri(format!("http://unfold.localhost{p}")).body(vec![]).unwrap()).status();
+        let get = |p: &str| serve(Path::new("web"), Request::builder().uri(format!("http://unfold.localhost{p}")).body(vec![]).unwrap()).status();
         assert_eq!(get("/index.html"), 200);
         assert_eq!(get("/../Cargo.toml"), 404);
         assert_eq!(get("/C:/Windows/win.ini"), 404);

@@ -1,5 +1,8 @@
 plugins { id 'com.android.application' }
 
+// One version for all builds: Cargo.toml
+def appVersion = (file('../../Cargo.toml').text =~ /(?m)^version = "([^"]+)"/)[0][1]
+
 android {
     namespace 'io.github.mogeldev.unfold'
     compileSdk 37
@@ -9,8 +12,9 @@ android {
         // shortcut: 34 keeps the system bars outside the WebView; 35+ draws edge to edge and needs inset handling first
         targetSdk 34
         versionCode 6
-        versionName '0.5.3'
+        versionName appVersion
     }
+    buildFeatures { buildConfig true } // VERSION_NAME for MainActivity.version()
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

@@ -1,0 +1,8 @@
+libmpv-2.dll, next to this file, is mpv built together with FFmpeg and other libraries. It is not covered by
+Unfold's MIT licence: this build is under the GNU General Public License, version 3 or later (GPL-3.0.txt).
+
+Source code of this build (release 20261210 of shinchiro/mpv-winbuild-cmake):
+  mpv            https://github.com/mpv-player/mpv/tree/afd386480c
+  FFmpeg         https://github.com/FFmpeg/FFmpeg/tree/a08586ab6
+  build scripts  https://github.com/shinchiro/mpv-winbuild-cmake/tree/20261210
+                 (they name the sources of all other libraries)

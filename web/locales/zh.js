@@ -23,5 +23,5 @@
   err_server_error: '服务器错误 {code}',
   err_unreachable: '无法连接服务器：{reason}',
   err_not_logged_in: '未登录',
-  err_libmpv: '未找到 libmpv。Windows：运行 python tools/fetch_libmpv.py；Linux：安装 libmpv2 / mpv-libs。',
+  err_libmpv: '未找到视频库（libmpv）。请重新安装 Unfold。',
 };

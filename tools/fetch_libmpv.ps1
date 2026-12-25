@@ -1,5 +1,5 @@
 # Downloads libmpv-2.dll (Windows x64) from a pinned shinchiro/mpv-winbuild-cmake release into lib\ and checks its SHA-256.
-# shortcut: upstream keeps only ~2 months of releases; when this tag is gone, update $tag and $sha256 (the release API's "digest").
+# shortcut: upstream keeps only ~2 months of releases; when this tag is gone, update $tag and $sha256 (the release API's "digest") and licenses\libmpv.txt.
 # Needs 7-Zip (7z.exe on PATH or in Program Files) because the archive uses the BCJ2 filter.
 $ErrorActionPreference = "Stop"
 $lib = Join-Path (Split-Path $PSScriptRoot) "lib"

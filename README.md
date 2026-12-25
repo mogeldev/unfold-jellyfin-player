@@ -23,12 +23,18 @@ From [Releases](https://github.com/mogeldev/unfold-jellyfin-player/releases/late
 
 The exe is not code-signed, so Defender's machine-learning check may wrongly flag a new version as a trojan. Restore it under Windows Security → Protection history → Actions → Restore (and allow it), or report it as a false positive at <https://www.microsoft.com/wdsi/filesubmission>.
 
+## Licence
+
+Unfold is under the [MIT licence](LICENSE). The Windows downloads include libmpv, which is under the GPL-3.0: see
+[licenses/libmpv.txt](licenses/libmpv.txt) (in the app folder: `lib\libmpv.txt`).
+
 ## Run from source
 
 ```
 winget install Rustlang.Rustup   # plus Visual Studio Build Tools (C++ and Windows SDK)
 .\tools\fetch_libmpv.ps1         # once, needs 7-Zip
 cargo run                        # JF_DEBUG=1 for dev tools
+cargo test                       # and: node --test tests/webapi.test.mjs
 ```
 
 ## Build the installer and the portable zip (Windows)

@@ -21,7 +21,6 @@ body{background:var(--bg);color:var(--fg);font:calc(var(--fs) * var(--sc,1))/1.4
 .rz{position:absolute;top:0;bottom:0;width:6px;cursor:col-resize;z-index:5}
 .rz:hover,.rz.drag{background:var(--dim);opacity:.45}
 body.dragging{user-select:none;cursor:col-resize}
-.sp{height:.8em}
 .lst{display:contents}
 /* Letter bar 0-9, A–Z: stays at the top while scrolling */
 .az{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:1px 2px;padding:.3em var(--ip) .4em;margin-bottom:.2em;background:var(--colbg,var(--bg))}

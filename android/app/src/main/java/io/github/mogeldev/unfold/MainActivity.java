@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
     private static final int PLAY = 1;
     private WebView web;
     private MediaPlaybackService player; // bound while a video plays, for the position in the progress reports
+    private boolean open; // a player result is still to come
 
     private final ServiceConnection conn = new ServiceConnection() {
         @Override
@@ -71,6 +72,13 @@ public class MainActivity extends Activity {
             i.putExtra("subs", uris);
         }
         runOnUiThread(() -> {
+            // Still open (picture-in-picture): the player (singleTask) takes the new video, and the result of the first
+            // start still comes. A second startActivityForResult would get an immediate "cancelled" instead.
+            if (open) {
+                startActivity(i);
+                return;
+            }
+            open = true;
             startActivityForResult(i, PLAY);
             // PlayerActivity starts the service; binding here only reads it and does not keep it alive
             bindService(new Intent(this, MediaPlaybackService.class), conn, 0);
@@ -84,6 +92,12 @@ public class MainActivity extends Activity {
         return p == null ? -1 : (int) p.currentPositionMs();
     }
 
+    /** For the Authorization header in webapi.js. */
+    @JavascriptInterface
+    public String version() {
+        return BuildConfig.VERSION_NAME;
+    }
+
     /** mpvkt's own screen: decoder, subtitle, gesture settings etc. Called from the settings dialog. */
     @JavascriptInterface
     public void playerSettings() {
@@ -94,6 +108,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request != PLAY) return;
+        open = false;
         try {
             unbindService(conn);
         } catch (IllegalArgumentException ignored) { // was not bound

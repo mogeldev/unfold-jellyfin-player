@@ -25,35 +25,38 @@ Animations (motif: book):
 ## Tech: Rust + WebView2 (Windows)
 
 ```
-web/  (HTML/CSS/JS)  ──window.pywebview.api──►  src/main.rs   App::call (rpc → {ok,data|error}), window, event loop
-                                                  ├─ src/jellyfin.rs  HTTP client (ureq, Windows certificate store)
-                                                  ├─ src/mpv.rs       libmpv, loaded at runtime from lib\libmpv-2.dll
-                                                  ├─ src/win.rs       Win32: title bar colour, fit_width, player panel, screen grab
-                                                  └─ src/config.rs    config.json + Windows Credential Manager
+web/app.js ──► web/webapi.js  (Jellyfin: queries, track lists, addresses, sign-in on Android; shared with Android)
+                  └─ window.pywebview.api ──► src/main.rs   App::call (rpc → {ok,data|error}), window, event loop
+                                                ├─ src/jellyfin.rs  HTTP with the token (ureq, Windows certificate store), reports
+                                                ├─ src/mpv.rs       libmpv, loaded at runtime from lib\libmpv-2.dll
+                                                ├─ src/win.rs       Win32: title bar colour, fit_width, player panel, screen grab
+                                                └─ src/config.rs    config.json + Windows Credential Manager
 ```
 
-- Window: `tao` + `wry` (WebView2). `web/` is served from disk through the custom protocol `unfold://` (`http://unfold.localhost/` in WebView2): next to the exe when installed, else the first `web/` above it (`cargo run`). WebView2 data (localStorage: theme, text size) lives in `%LOCALAPPDATA%\unfold\WebView2`.
+The split on Windows: the page decides *what* to ask (`http(method, path, body)`) and *what* to play (`mpv(…)`), Rust adds the server address and the token. So the token never reaches the page, the server needs no CORS setting for Windows, and there is one copy of the Jellyfin logic. Accounts (sign-in, switch, sign-out, token storage) and the window stay in Rust.
+
+- Window: `tao` + `wry` (WebView2). `web/` is served from disk through the custom protocol `unfold://` (`http://unfold.localhost/` in WebView2): next to the exe; only debug builds (`cargo run`) also look in the folders above it, the same goes for `lib\libmpv-2.dll` (anyone may create `C:\lib`). WebView2 data (localStorage: theme, text size) lives in `%LOCALAPPDATA%\unfold\WebView2`.
 - Bridge: an initialization script defines `window.pywebview.api` (the name is kept from the Python version so `app.js` stays shared with Android). Every method posts `{id, m, a}` over `window.ipc`; Rust runs the call on a worker thread and answers with `window.__unfoldResolve(id, result)`. Calls that need the UI thread (fullscreen, showing/hiding the webview, evaluating JS) go to the event loop as user events. `window.__unfoldWait` lets the backend wait for a promise in the page (used for `prepareBack`).
 - `web/mock.js` replaces the backend in a normal browser: open `index.html#mock` (preview without a server).
-- Embedded player: `win::embed_*` puts a child window over the web UI: a bar with "← Back" on top (painted with GDI in the theme colours; quits mpv, hidden in fullscreen) and the video area below, whose HWND goes to mpv as `wid`. WebView2 is composited above GDI-painted sibling windows, so the webview is hidden while the panel is up. Esc is bound in mpv (`keybind ESC script-message unfold-back`) and quits as well; `f` = fullscreen of the app window (mpv's `fullscreen` property is observed, reset, and the app window toggled instead); fallback/setting: own mpv window. mpv creates the embedded window disabled (WS_DISABLED): `win::enable_input()` enables it, otherwise the mouse (OSC) does not work. Keyboard: mpv's window lives in another input queue, so it only gets keys after a click; until then the player panel holds the focus (the hidden page would otherwise keep it) and passes Esc, Enter, arrows, space and characters to mpv as `keypress`.
+- Embedded player: `win::embed_*` puts a child window over the web UI: a bar with "← Back" on top (painted with GDI in the theme colours; quits mpv, hidden in fullscreen) and the video area below, whose HWND goes to mpv as `wid`. WebView2 is composited above GDI-painted sibling windows, so the webview is hidden while the panel is up. Esc is bound in mpv (`keybind ESC script-message unfold-back`) and quits as well; `f` = fullscreen of the app window (mpv's `fullscreen` property is observed, reset, and the app window toggled instead; its value at the start, from the option `fullscreen=yes`, only ever enters fullscreen); fallback/setting: own mpv window. mpv creates the embedded window disabled (WS_DISABLED): `win::enable_input()` enables it, otherwise the mouse (OSC) does not work. Keyboard: mpv's window lives in another input queue, so it only gets keys after a click; until then the player panel holds the focus (the hidden page would otherwise keep it) and passes Esc, Enter, arrows, space and characters to mpv as `keypress`.
 - Fullscreen (library switch, F11, `f` while playing) toggles the app window; on Windows 11 `win::set_fullscreen_frame` removes the rounded corners and the border. Staying in or leaving fullscreen is carried over into the library; leaving it refits the window width to the columns.
-- libmpv: `lib/libmpv-2.dll` (`tools\fetch_libmpv.ps1`, needs 7-Zip) is loaded with `libloading`, no import library needed. The position comes straight from a property observer (`time-pos`).
+- libmpv: `lib/libmpv-2.dll` (`tools\fetch_libmpv.ps1`, needs 7-Zip) is loaded with `libloading`, no import library needed. The position comes straight from a property observer (`time-pos`); until mpv reports one it is the start position, so a stream that never plays does not erase the resume point. Closing the window while mpv runs quits mpv first and exits after the Stopped report (max 5 s).
 - Tokens: Credential Manager under the names Python's `keyring` used (`<user>@<server>@unfold`, or the bare `unfold` entry), so sign-ins from 0.4 carry over.
 - Windows only. The Python version (0.1–0.4, which also ran on Linux with its own mpv window) was removed in 0.5.
 
 ## Android
 
 ```
-web/  ──window.WEBAPI──►  web/webapi.js  (the API of src/main.rs in JS: fetch + localStorage)
-                             └─ window.Android.play ──► MainActivity.java ──intent──► PlayerActivity (unfold-mpv, in the same APK)
+web/app.js ──► web/webapi.js  (fetch + localStorage)
+                  └─ window.Android.play ──► MainActivity.java ──intent──► PlayerActivity (unfold-mpv, in the same APK)
 ```
 
 - `android/` is a WebView shell; `web/` is bundled as assets directly (no copy). The page runs from `file://`, so the server must allow CORS (Jellyfin's default).
 - Touch layout (`html.touch`, set when the backend has no `fit_window`): `#app` scrolls sideways and snaps to columns; up to 600 px width every column is exactly one screen. A tap on a library / entry / episode scrolls on to the column it filled, column 3 has a button to the next one; the Back button goes one column left (`window.goBack`), then closes the app. No resize handles, no fullscreen switch.
 - Player: [unfold-mpv](https://github.com/mogeldev/unfold-mpv), an mpvKt fork kept for Unfold, as the submodule `android/mpvkt`. Its `player/` module is the app as an Android library (same sources); `android/settings.gradle` includes it and takes the plugin and library versions from the fork's version catalog. The merged manifest brings mpvKt's `App`, `PlayerActivity` and settings screen; Unfold's manifest keeps its own name, icon and theme and removes mpvKt's launcher entry and its "open video with" filters.
-- Playback: `MainActivity.play()` starts `PlayerActivity` with the mpv-android intent extras (`title`, `position`, `subs` for external text subtitles) plus what the fork adds: `media_id` (the Jellyfin item id; the player's saved state is per item, stream URLs all end in `stream`) and `vid`/`aid`/`sid`, which win over the player's saved state, like the position from the server. The result (`position` in ms) comes back through `window.onPlayerResult` and is sent as the Stopped report; progress reports come from a 10 s timer in `webapi.js` that asks `Android.position()` (MainActivity binds the player's service for that).
+- Playback: `MainActivity.play()` starts `PlayerActivity` with the mpv-android intent extras (`title`, `position`, `subs` for external text subtitles) plus what the fork adds: `media_id` (the Jellyfin item id; the player's saved state is per item, stream URLs all end in `stream`) and `vid`/`aid`/`sid`, which win over the player's saved state, like the position from the server. The result (`position` in ms) comes back through `window.onPlayerResult` and is sent as the Stopped report; progress reports come from a 10 s timer in `webapi.js` that asks `Android.position()` (MainActivity binds the player's service for that). A position of 0 or -1 is never reported (the server would forget the resume point). In picture-in-picture the library stays usable: playing another title reports the first one as stopped and hands the new one to the running player.
 - mpv options live in the player's own settings (decoder, subtitles, mpv.conf …), opened from Unfold's settings dialog; Unfold's mpv options field is hidden on Android.
-- Limits: the token is stored in the WebView's app-private localStorage. One APK per ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`), ~50–60 MB each with R8; the debug build is unshrunk (~130 MB). The release build is signed with the debug key of the build machine (like unfold-mpv's preview builds), so an APK built elsewhere does not install over it. `targetSdk` 34 (35 would need edge-to-edge insets in the WebView). No page-turn animation into the video.
+- Limits: the token is stored in the WebView's app-private localStorage (`allowBackup="false"` keeps it out of cloud backups). One APK per ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`), ~50–60 MB each with R8; the debug build is unshrunk (~130 MB). The release build is signed with the debug key of the build machine (like unfold-mpv's preview builds), so an APK built elsewhere does not install over it. `targetSdk` 34 (35 would need edge-to-edge insets in the WebView). No page-turn animation into the video.
 - Browser preview of this backend against a real server: `index.html#web` (Play then shows what would be passed to the player).
 
 ## Server communication (after JellyCon)
@@ -63,13 +66,13 @@ web/  ──window.WEBAPI──►  web/webapi.js  (the API of src/main.rs in JS
 | Header | `Authorization: MediaBrowser Client, Device, DeviceId, Version, Token` |
 | Login | `POST /Users/AuthenticateByName {Username, Pw}` → `AccessToken`, `User.Id` |
 | Libraries | `GET /UserViews?userId=` |
-| Contents | `GET /Items?ParentId&Recursive&IncludeItemTypes=Movie,Series&SortBy=SortName` |
-| Search | `GET /Items?searchTerm&Recursive&IncludeItemTypes=Movie,Series&Limit=100` |
+| Contents | `GET /Items?ParentId&Recursive&IncludeItemTypes=Movie,Series,Video&Fields=ProductionYear,SortName&SortBy=SortName` (`Video` = home videos; items with `ExtraType`, i.e. bonus clips, are dropped) |
+| Search | `GET /Items?searchTerm&Recursive&IncludeItemTypes=Movie,Series,Video&Limit=100` |
 | Details | `GET /Users/{uid}/Items/{id}` (incl. `MediaSources[0].MediaStreams`, `UserData`) |
 | Episodes | `GET /Shows/{id}/Episodes?userId&IsMissing=false&IsVirtualUnAired=false` (without tracks; the selected episode's tracks come from its Details call, so long series stay fast) |
 | Poster | `/Items/{id}/Images/Primary?maxHeight&tag` (only if `ImageTags.Primary`) |
 | Start | `POST /Items/{id}/PlaybackInfo` → `PlaySessionId` |
-| Stream | `/Videos/{id}/stream?static=true&MediaSourceId&PlaySessionId&api_key` |
+| Stream | `/Videos/{id}/stream?static=true&MediaSourceId&PlaySessionId&DeviceId` (no token: posters, streams and subtitles need none, and addresses end up in logs) |
 | Report | `POST /Sessions/Playing`, `/Playing/Progress` (every ~10 s), `/Playing/Stopped` with `PositionTicks`, `RunTimeTicks`, `PlaySessionId` |
 
 Versions: a title with several files has several `MediaSources`; `st.vers` (names) and `st.ver` (index) come with the tracks, `tracks(id, ver)` loads the tracks of another version and `play(…, colors, ver)` streams that `MediaSourceId` (also for its external subtitles). The Android `webapi.js` does the same.
@@ -79,25 +82,27 @@ Versions: a title with several files has several `MediaSources`; `st.vers` (name
 ## Accounts
 - Several accounts: `accounts` in the config (server, user, user_id, own `device_id`, token in the Windows Credential Manager per `user@server`), `active` = the active account. "Account" dialog: click an account to switch, "Add account", "Sign out" (removes the active account). Every account has its own device_id so sign-ins on the same server do not sign each other out. User names are matched case-insensitively (like Jellyfin). Single-account configs from before 0.2 are converted once on start.
 - The password is never stored, only the token (Credential Manager, otherwise the config file).
-- The config is written to a temp file and swapped in (no half-written file after a crash); a file that cannot be parsed is kept as `config.json.bad`.
+- The config is written to a temp file and swapped in (no half-written file after a crash); a file that cannot be parsed is kept as `config.json.bad`, one that cannot be read is never written over.
 - Playback: one player at a time (a second Play while mpv runs or starts is ignored). The start report goes to the server only once mpv is running.
 
 ## Known limitations
 - Windows: the exe is unsigned. Defender's ML heuristics have flagged a build as a trojan (0.5.0); 0.5.1 avoids the calls that look like spyware (screen grab, `AttachThreadInput`). A code-signing certificate (Azure Trusted Signing, SignPath) would be the lasting fix; false positives can be reported at microsoft.com/wdsi/filesubmission.
-- Subtitles: embedded ones first, then external text subtitles (srt/ass/vtt, loaded by mpv from the server via `/Videos/{id}/{source}/Subtitles/{index}/Stream.{fmt}`; mpv numbers them afterwards). External image subtitles (e.g. `.sup`) are not offered.
+- Subtitles: embedded ones first, then external text subtitles (srt/ass/vtt, loaded by mpv from the server via `/Videos/{id}/{source}/Subtitles/{index}/Stream.{fmt}`; mpv numbers them afterwards). External image subtitles (e.g. `.sup`) and external audio files are not offered. Preselected is the subtitle the server picks for the user (`DefaultSubtitleStreamIndex`, from their Jellyfin settings), else “Off”.
 - Settings: free mpv options, e.g. `hwdec=auto fullscreen=yes`.
 - mpv track number = position per type in Jellyfin's order.
 
 ## Tools
-- `tools\build.ps1`: release build into `dist\Unfold`; `tools\make_installer.ps1`: that plus the Inno Setup installer and the portable zip in `installer\out`; `tools\fetch_libmpv.ps1`: downloads `lib\libmpv-2.dll`; `tools\make_icon.py` (Python + Pillow, rarely needed): regenerates `assets\icon.*`.
+- `tools\build.ps1`: release build into `dist\Unfold`; `tools\make_installer.ps1`: that plus the Inno Setup installer and the portable zip in `installer\out`; `tools\fetch_libmpv.ps1`: downloads `lib\libmpv-2.dll` (GPL-3.0: the build puts `licenses\` next to it; update `licenses\libmpv.txt` with the release tag); `tools\make_icon.py` (Python + Pillow, rarely needed): regenerates `assets\icon.*`.
 - `.claude/serve.ts`: tiny Deno server for the browser preview of `web/` with `#mock`.
 
 ## Run
 ```
 .\tools\fetch_libmpv.ps1   # once, needs 7-Zip
 cargo run                  # JF_DEBUG=1 for dev tools
-cargo test                 # unit tests (parsers, track lists)
+cargo test                              # Rust unit tests
+node --test tests/webapi.test.mjs       # web/webapi.js against a fake server and player
 ```
+The version number lives in `Cargo.toml`; the Android build, the installer and the exe take it from there (`versionCode` in `android/app/build.gradle` is counted up by hand).
 Requirements: Rust (rustup, MSVC toolchain), Visual Studio Build Tools with the Windows SDK, the WebView2 runtime (part of Windows 10/11).
 
 ## Languages (i18n)

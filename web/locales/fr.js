@@ -23,5 +23,5 @@
   err_server_error: 'Erreur du serveur {code}',
   err_unreachable: 'Serveur injoignable : {reason}',
   err_not_logged_in: 'Non connecté',
-  err_libmpv: 'libmpv introuvable. Windows : exécuter python tools/fetch_libmpv.py ; Linux : installer libmpv2 / mpv-libs.',
+  err_libmpv: 'Bibliothèque vidéo (libmpv) introuvable. Veuillez réinstaller Unfold.',
 };

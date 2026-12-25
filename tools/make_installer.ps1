@@ -8,6 +8,6 @@ if (-not $iscc) { throw "Inno Setup missing: winget install JRSoftware.InnoSetup
 & $iscc installer\unfold.iss
 if ($LASTEXITCODE) { throw "Inno Setup failed" }
 # Portable: the same folder as a zip (settings still live in %APPDATA%\unfold)
-$ver = [regex]::Match((Get-Content installer\unfold.iss -Raw), '#define AppVersion "([^"]+)"').Groups[1].Value
+$ver = (Get-Item dist\Unfold\Unfold.exe).VersionInfo.ProductVersion
 Compress-Archive -Path dist\Unfold -DestinationPath "installer\out\Unfold-$ver-portable.zip" -Force
 Get-ChildItem installer\out\*.exe, installer\out\*.zip | ForEach-Object { Write-Host "Done: $($_.FullName) ($([math]::Round($_.Length/1MB)) MB)" }

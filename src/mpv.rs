@@ -71,9 +71,8 @@ struct Lib {
 fn lib() -> Result<&'static Lib, AppError> {
     static LIB: OnceLock<Option<Lib>> = OnceLock::new();
     LIB.get_or_init(|| unsafe {
-        // lib\ next to the exe (installed), else the first one above it (cargo run from the repository)
         let exe = std::env::current_exe().ok()?;
-        let dll = exe.ancestors().skip(1).map(|d| d.join("lib").join("libmpv-2.dll")).find(|p| p.is_file())?;
+        let dll = crate::app_dirs(&exe).map(|d| d.join("lib").join("libmpv-2.dll")).find(|p| p.is_file())?;
         let l = Library::new(&dll).ok()?;
         macro_rules! f {
             ($n:literal) => {
@@ -206,7 +205,7 @@ pub fn launch(
     p: Launch,
     on_progress: impl Fn(f64) + Send + Sync + 'static,
     on_stop: impl FnOnce(f64) + Send + 'static,
-    on_fullscreen: Option<Box<dyn Fn() + Send>>,
+    on_fullscreen: Option<Box<dyn Fn(bool) + Send>>,
     on_quit: Option<Box<dyn Fn() + Send + Sync>>,
 ) -> Result<Arc<Player>, AppError> {
     let l = lib()?;
@@ -262,7 +261,10 @@ pub fn launch(
     let ctx_n = ctx as usize; // raw pointers are not Send; libmpv handles may be used from any thread
     std::thread::spawn(move || {
         let ctx = ctx_n as Ctx;
-        let (mut pos, mut last) = (0.0f64, Instant::now());
+        // until mpv says otherwise, the position is where it should start: if nothing ever plays (load error, Esc while
+        // loading), reporting 0 would erase the resume point on the server
+        let (mut pos, mut last) = (p.start, Instant::now());
+        let mut at_start = true; // the first fullscreen value comes from the options, not from a key or button
         loop {
             let ev = unsafe { &*(l.wait_event)(ctx, -1.0) };
             match ev.id {
@@ -293,12 +295,15 @@ pub fn launch(
                             let f = on_progress.clone();
                             std::thread::spawn(move || f(pos)); // do not block the mpv event thread (HTTP)
                         }
-                    } else if ev.reply == 2 && pr.format == FMT_FLAG && *(pr.data as *const c_int) != 0 {
-                        // Fullscreen (key f, OSC button, double click) would only affect the mpv child window:
-                        // reset it at once and toggle the whole app window instead
-                        (l.set_property_string)(ctx, c"fullscreen".as_ptr(), c"no".as_ptr());
-                        if let Some(f) = &on_fullscreen {
-                            f();
+                    } else if ev.reply == 2 && pr.format == FMT_FLAG {
+                        let first = std::mem::replace(&mut at_start, false);
+                        if *(pr.data as *const c_int) != 0 {
+                            // Fullscreen (key f, OSC button, double click) would only affect the mpv child window:
+                            // reset it at once and switch the whole app window instead
+                            (l.set_property_string)(ctx, c"fullscreen".as_ptr(), c"no".as_ptr());
+                            if let Some(f) = &on_fullscreen {
+                                f(first);
+                            }
                         }
                     }
                 },

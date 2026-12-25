@@ -2,11 +2,11 @@
 //! in the same places Python's keyring used (service "unfold", user "user@server"), so 0.4 sign-ins carry over.
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Security::Credentials::*;
 
 const SERVICE: &str = "unfold";
-static LOCK: Mutex<()> = Mutex::new(()); // JS calls arrive on several threads
+static UNREADABLE: AtomicBool = AtomicBool::new(false); // config.json is there but could not be read: never overwrite it
 
 pub fn dir() -> PathBuf {
     let d = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_else(|| ".".into())).join("unfold");
@@ -19,13 +19,19 @@ fn file() -> PathBuf {
 }
 
 pub fn load() -> Value {
-    match std::fs::read_to_string(file()) {
-        Err(_) => json!({}),
-        Ok(s) => match serde_json::from_str::<Value>(&s) {
+    match std::fs::read(file()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(_) => {
+            UNREADABLE.store(true, Ordering::SeqCst); // locked or no permission: the accounts in it must survive
+            json!({})
+        }
+        Ok(s) => match serde_json::from_slice::<Value>(&s) {
             Ok(v) if v.is_object() => v,
             _ => {
                 // broken file: keep it for inspection instead of overwriting it with an empty config
-                let _ = std::fs::rename(file(), file().with_extension("json.bad"));
+                if std::fs::rename(file(), file().with_extension("json.bad")).is_err() {
+                    UNREADABLE.store(true, Ordering::SeqCst);
+                }
                 json!({})
             }
         },
@@ -33,8 +39,11 @@ pub fn load() -> Value {
 }
 
 /// Write to a temp file and swap it in, so a crash never leaves a half-written config.
+/// Callers hold App::cfg, so there is one writer at a time.
 pub fn save(cfg: &Value) -> Result<(), String> {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if UNREADABLE.load(Ordering::SeqCst) {
+        return Err("config.json could not be read and is left as it is; restart Unfold".into());
+    }
     let tmp = file().with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(cfg).unwrap()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, file()).map_err(|e| e.to_string())

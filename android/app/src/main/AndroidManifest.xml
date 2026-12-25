@@ -4,14 +4,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- The application class (App) and the player activities come from mpvkt; name, icon and theme stay Unfold's.
          usesCleartextTraffic: Jellyfin servers in the home network usually speak plain http.
-         enableOnBackInvokedCallback=false: mpvkt turns it on, then Android 13+ would skip MainActivity.onBackPressed -->
+         enableOnBackInvokedCallback=false: mpvkt turns it on, then Android 13+ would skip MainActivity.onBackPressed
+         allowBackup=false: the app's data holds the Jellyfin token, keep it out of cloud backups -->
     <application
         android:label="Unfold"
         android:icon="@drawable/icon"
+        android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:enableOnBackInvokedCallback="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
-        tools:replace="android:label,android:icon,android:theme,android:enableOnBackInvokedCallback"
+        tools:replace="android:label,android:icon,android:theme,android:allowBackup,android:enableOnBackInvokedCallback"
         tools:remove="android:roundIcon">
         <!-- configChanges: rotating must not rebuild the WebView (the UI state lives in the page) -->
         <activity
