@@ -47,7 +47,7 @@ winget install JRSoftware.InnoSetup
 
 ## Android (experimental)
 
-The same UI in a WebView; on a phone every column fills the screen (tap to move on, swipe or Back to go back). Playback is done by [unfold-mpv](https://github.com/mogeldev/unfold-mpv) (an mpvKt fork), built into the app as a git submodule: the chosen tracks, resume, touch controls and the player's own settings (Settings → Player settings).
+The same UI in a WebView; one column fills the screen on a phone, two in landscape or on a tablet in portrait (tap to move on, swipe or Back to go back). Playback is done by [unfold-mpv](https://github.com/mogeldev/unfold-mpv) (an mpvKt fork), built into the app as a git submodule: the chosen tracks, resume, touch controls and the player's own settings (Settings → Player settings).
 
 ```
 git submodule update --init     # android/mpvkt

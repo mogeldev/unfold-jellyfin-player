@@ -108,17 +108,32 @@ h1{font-size:1.5em;font-weight:var(--hw,600);line-height:1.15;margin-bottom:.3em
 .dlg kbd{font:inherit;color:var(--fg);white-space:nowrap}
 .dlg .kr span{color:var(--fg);opacity:.75}
 /* Touch (html.touch, set in app.js when the window cannot be resized: Android): #app scrolls sideways and snaps column by column */
-html.touch{--fs:16px}
+html.touch{--fs:16px;--n:3}
+.touch ::-webkit-scrollbar{width:3px}
 .touch #app{width:100vw;min-width:0;overflow-x:auto;scroll-snap-type:x mandatory}
 .touch #app::-webkit-scrollbar{display:none}
 .touch .col{scroll-snap-align:start;scroll-snap-stop:always}
 .touch .item{padding:.7em var(--ip)}
 .touch .az-k{font-size:1em;padding:.3em .55em}
 .touch [data-fs],.touch .rz{display:none}
-/* Phone: every column fills the screen (!important beats the inline widths from template()) */
+/* --n columns fill the screen, the others are a swipe away: 1 on a phone, 2 on a phone in landscape or a tablet in portrait,
+   3 on a small tablet in landscape; wider screens fit all five (!important beats the inline widths from template()) */
+@media (max-width:1199px){
+  .touch #app{grid-template-columns:none!important;grid-auto-flow:column;grid-auto-columns:calc(100vw / var(--n))}
+}
+@media (max-width:959px){html.touch{--n:2}}
 @media (max-width:600px){
-  .touch #app{grid-template-columns:none!important;grid-auto-flow:column;grid-auto-columns:100vw}
+  html.touch{--n:1}
   .touch .col{border-right:0}
+}
+@media (min-width:601px){.touch .next{display:none}} /* the next column is already on screen */
+/* Play stays in reach below long track lists */
+.touch .c5 .foot{--p:calc(var(--pad) * var(--sc,1));position:sticky;bottom:calc(-1 * var(--p));margin-bottom:calc(-1 * var(--p));padding:.6em 0 var(--p);background:var(--colbg,var(--bg))}
+/* Phone in landscape: little height, so the letter bar scrolls away and the poster sits beside the text */
+@media (max-height:500px){
+  .touch .az{position:static}
+  .touch .note{display:none}
+  .touch .poster{float:left;width:7.5em;margin:0 1em .6em 0}
 }
 .touch .dlg .inline label:has(select){flex:none!important} /* protocol select at its natural width, else it is cut off on a phone */
 .next{margin-top:1em}

@@ -11,7 +11,7 @@
 
 /* nord */
 [data-theme=nord]{--bg:#2e3440;--fg:#eceff4;--dim:#7b88a1;--line:#3b4252;--sel-bg:#434c5e;--sel-fg:#88c0d0;--acc:#88c0d0;--acc-fg:#2e3440;--radius:6px;--pad:10px;--hov:#3b4252}
-[data-theme=nord] .col:nth-child(odd){background:#2b303b}
+[data-theme=nord] .col:nth-child(odd){--colbg:#2b303b;background:#2b303b}
 [data-theme=nord] .poster{box-shadow:0 8px 24px #0006}
 
 /* blueprint */

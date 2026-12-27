@@ -265,18 +265,35 @@
     f.el.remove();
   }
 
-  // After mpv ends: reload the watched state, keep the selection
+  // Load what is open again and keep the selection. wait: something to finish before the new data is drawn
+  let reloads = 0; // only the newest reload counts: an older answer may lack the watched state
+  async function reload(wait) {
+    if (!it && lib < 0) return wait;
+    const tok = nav, n = ++reloads;
+    const [d, list] = await Promise.all([it && call('detail', it.id), listItems(), wait]);
+    if (tok !== nav || n !== reloads) return; // something else was opened in the meantime
+    items = list;
+    if (!d || unplayable(d)) it = null;
+    else {
+      const old = target();
+      it = d;
+      if (d.type === 'series') { // by id: new episodes and seasons move the positions
+        const s = d.seasons.findIndex(x => x.eps.some(e => e.id === old.id));
+        if (s < 0) pick();
+        else { si = s; ei = d.seasons[s].eps.findIndex(e => e.id === old.id); target().st = old.st; }
+      }
+      await ensureTracks();
+    }
+    render();
+  }
+  // Android keeps the page alive in the background for days: coming back to the app loads what is new on the server
+  if (touch) document.addEventListener('visibilitychange', guard(async () => { if (!document.hidden) await reload(); }));
+
+  // After mpv ends: reload the watched state
   window.onPlaybackEnded = guard(async (frame, fs) => {
     fsOn = !!fs; // fullscreen may have been toggled in the video: update the switch
     app.querySelector('[data-fs]')?.classList.toggle('swon', fsOn);
-    const back = pageBack(frame);
-    if (!it) return back;
-    const keep = { si, ei, sel }, tok = nav;
-    const [d, list] = await Promise.all([call('detail', it.id), listItems(), back]);
-    if (tok !== nav) return; // something else was opened in the meantime (external player)
-    items = list; it = unplayable(d) ? null : d;
-    if (it) { ({ si, ei, sel } = keep); await ensureTracks(); }
-    render();
+    await reload(pageBack(frame));
   });
 
   // ---- Render ----
@@ -365,6 +382,10 @@
   function finish(keep, added) {
     layout(added);
     app.querySelectorAll('.col').forEach(c => c.scrollTop = keep[c.classList[1]] || 0);
+    if (touch && added.includes(4)) { // a series was opened: start at the selected episode, not at season 1
+      const c4 = app.querySelector('.c4');
+      c4.scrollTop = c4.querySelector('.item.on').offsetTop - c4.clientHeight / 2;
+    }
     if (!app.querySelector('.col.' + fcol)) fcol = 'c1';
     if (touch && go) app.scrollTo({ left: app.querySelector('.c' + go)?.offsetLeft, behavior: 'smooth' });
     go = 0;
