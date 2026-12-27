@@ -30,11 +30,24 @@
   const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { say(t('error', { msg: e.message }), 7000); } };
 
   // ---- Theme ----
-  const THEMES = ['terminal', 'nord', 'blueprint'];
+  const THEMES = ['terminal', 'nord', 'blueprint', 'oled'];
   let theme = THEMES[0];
   try { theme = localStorage.getItem('theme') || theme; } catch (_) {}
   if (!THEMES.includes(theme)) theme = THEMES[0];
   document.documentElement.dataset.theme = theme;
+
+  // Burn-in protection, used by the oled theme (themes.css): every minute the UI moves by a pixel (3 × 3 positions),
+  // after one to two minutes without input it dims
+  let minutes = 0, idle = 0;
+  const wake = () => { idle = 0; document.documentElement.classList.remove('idle'); };
+  ['pointermove', 'pointerdown', 'wheel', 'keydown', 'visibilitychange'].forEach(e => addEventListener(e, wake, { capture: true, passive: true }));
+  setInterval(() => {
+    const root = document.documentElement;
+    minutes++;
+    root.style.setProperty('--ox', minutes % 3 + 'px');
+    root.style.setProperty('--oy', Math.floor(minutes / 3) % 3 + 'px');
+    root.classList.toggle('idle', ++idle >= 2);
+  }, 60000);
 
   // Text size in %, 50–200 in steps of 10; acts via --sc on font, spacing and column caps (CAP)
   let fsOn = false; // fullscreen switch (library); the window itself cannot be queried
@@ -293,11 +306,13 @@
   // Windows: called by src/main.rs, the page itself is never hidden, not even minimized. The delay lets the click that
   // brought the window to the front land first; while the page turn of a video is up, onPlaybackEnded reloads.
   window.onAppFocus = guard(async () => {
+    wake();
     if (!document.querySelector('.flip')) await reload(new Promise(r => setTimeout(r, 300)));
   });
 
   // After mpv ends: reload the watched state
   window.onPlaybackEnded = guard(async (frame, fs) => {
+    wake(); // no input reached the page during the video
     fsOn = !!fs; // fullscreen may have been toggled in the video: update the switch
     app.querySelector('[data-fs]')?.classList.toggle('swon', fsOn);
     await reload(pageBack(frame));

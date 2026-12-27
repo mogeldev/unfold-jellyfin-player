@@ -18,6 +18,7 @@
         <!-- configChanges: rotating must not rebuild the WebView (the UI state lives in the page) -->
         <activity
             android:name=".MainActivity"
+            android:theme="@style/Unfold"
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize">

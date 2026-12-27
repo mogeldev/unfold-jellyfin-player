@@ -12,7 +12,7 @@ Principle: **the player only shows the library. mpv does the playing.** No video
 | 4 | Episodes by season with ✓/○ (series only) |
 | 5 | Version (only if the title has several, e.g. 2160p and 1080p), video / audio / subtitle track, ▶ Play at the bottom |
 
-At start only column 1 is shown; column 2 appears after clicking a library, the others after clicking an entry. Widths adapt to the content automatically (capped); dragging sets a fixed width, double-clicking the handle makes it automatic again. The window width follows the visible columns (`win::fit_width`), the height stays as it is. Themes: terminal, nord, blueprint.
+At start only column 1 is shown; column 2 appears after clicking a library, the others after clicking an entry. Widths adapt to the content automatically (capped); dragging sets a fixed width, double-clicking the handle makes it automatic again. The window width follows the visible columns (`win::fit_width`), the height stays as it is. Themes: terminal, nord, blueprint, oled. The last one is made for OLED screens: black without filled areas, little blue, and burn-in protection (`app.js` moves the UI by a pixel every minute and dims it after one to two minutes without input).
 
 Coming back to the app reloads the open list and title, so new episodes show up; the selected episode is kept by its id (`reload()` in `app.js`, also used after playback). The trigger is `visibilitychange` on Android and `WM_ACTIVATEAPP` on Windows (`win::on_activate` → `window.onAppFocus`), where the page is never hidden.
 

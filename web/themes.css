@@ -21,3 +21,20 @@
 [data-theme=blueprint] .item.on{outline:1px dashed #fff;outline-offset:-1px}
 [data-theme=blueprint] .play{border:1px dashed #fff}
 [data-theme=blueprint] .play:hover{background:#fff;color:#0d3b66}
+
+/* oled: black = pixels off, so no filled areas, only text and thin outlines. Warm colours: blue subpixels need the most
+   power and age fastest. Burn-in: app.js sets --ox/--oy (pixel shift) and html.idle (no input) */
+[data-theme=oled]{color-scheme:dark;--bg:#000;--fg:#c8bfae;--dim:#8a8172;--line:#3a342a;--sel-bg:transparent;--sel-fg:#ffb000;--acc:transparent;--acc-fg:#ffb000;--hov:#1d1a14;--radius:4px}
+[data-theme=oled] body{will-change:opacity} /* greyscale text: ClearType assumes RGB stripes and leaves colour fringes on OLED subpixels */
+[data-theme=oled] #app{left:var(--ox,0);top:var(--oy,0)}
+[data-theme=oled].idle body{opacity:.15;transition:opacity 1s}
+[data-theme=oled] .col{border-color:transparent}
+[data-theme=oled] .item.on{border-radius:0;box-shadow:inset 2px 0 var(--sel-fg)}
+[data-theme=oled] .item.seen:not(.on){opacity:.55}
+[data-theme=oled] .az-k.on{text-decoration:underline}
+[data-theme=oled] .play{border:1px solid var(--acc-fg)}
+[data-theme=oled] .sw.swon .tg{background:transparent;box-shadow:inset 0 0 0 1px var(--sel-fg)}
+[data-theme=oled] .sw.swon .tg::after{background:var(--sel-fg)}
+[data-theme=oled] .poster{filter:brightness(.8)}
+[data-theme=oled] .toast{background:var(--bg);color:var(--fg);border:1px solid var(--line)}
+[data-theme=oled] ::-webkit-scrollbar-thumb:not(:hover){background:var(--line)}

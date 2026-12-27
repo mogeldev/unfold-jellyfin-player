@@ -409,7 +409,7 @@ fn main() {
     let mut ctx = WebContext::new(data);
     let ipc_app = app.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_background_color((11, 15, 11, 255))
+        .with_background_color((0, 0, 0, 255)) // until the page is drawn
         .with_devtools(std::env::var_os("JF_DEBUG").is_some())
         .with_initialization_script(shim)
         .with_custom_protocol("unfold".into(), move |_id, req| serve(&root, req))
