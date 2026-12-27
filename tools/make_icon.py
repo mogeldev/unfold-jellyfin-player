@@ -1,8 +1,8 @@
-"""Generates assets/icon.ico, icon.png and icon.svg: four columns unfolding to the right (getting wider),
+"""Generates assets/icon.ico, icon.png and icon.svg and the TV banner (android/app/src/main/res/drawable-xhdpi/banner.png): four columns unfolding to the right (getting wider),
 the last one with a play triangle. Usage: python tools/make_icon.py  (needs: pip install pillow)"""
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 OUT = Path(__file__).resolve().parent.parent / "assets"
 S = 1024                                   # canvas
@@ -31,6 +31,15 @@ def render(size: int) -> Image.Image:
     return img.resize((size, size), Image.LANCZOS)
 
 
+def banner() -> Image.Image:
+    """Launcher tile on Android TV and Fire TV: 320 x 180, icon and name"""
+    img = Image.new("RGB", (320, 180), BG)
+    icon = render(120)
+    img.paste(icon, (16, 30), icon)
+    ImageDraw.Draw(img).text((148, 90), "Unfold", fill=ACCENT, font=ImageFont.truetype("consola.ttf", 46), anchor="lm")
+    return img
+
+
 def svg() -> str:
     rects = "".join(f'<rect x="{b[0]}" y="{b[1]}" width="{b[2]-b[0]}" height="{b[3]-b[1]}" rx="{R_BAR}" fill="{c}"/>'
                     for b, c in zip(bars, COLORS))
@@ -43,4 +52,7 @@ OUT.mkdir(exist_ok=True)
 render(1024).save(OUT / "icon.png")
 render(256).save(OUT / "icon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
 (OUT / "icon.svg").write_text(svg(), encoding="utf-8")
+TV = OUT.parent / "android/app/src/main/res/drawable-xhdpi"
+TV.mkdir(exist_ok=True)
+banner().save(TV / "banner.png")
 print("OK ->", OUT)

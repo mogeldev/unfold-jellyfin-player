@@ -11,6 +11,11 @@
   const touch = !raw.fit_window;
   document.documentElement.classList.toggle('touch', touch);
   let go = 0; // touch: column to scroll to after the next render (the one the last tap filled)
+  // Android with a remote (or a keyboard): DOM focus is the cursor (html.pad). On from the start where there is no
+  // touchscreen (TV), otherwise with the first arrow key; a tap turns it off
+  let pad = false;
+  const setPad = on => { pad = on; document.documentElement.classList.toggle('pad', on); };
+  setPad(touch && !matchMedia('(any-pointer: coarse)').matches);
   const APP = 'Unfold – Jellyfin Player';
   // Backend errors arrive as a code (+ params) and are translated here
   const call = async (n, ...a) => {
@@ -89,7 +94,7 @@
   // keys: [[heading, [[key, text], …]], …] (help); such a dialog also closes with Esc
   function form(title, fields, { submit = t('ok'), cancel = null, note = '', error = '', themes = false, langs = false, accounts = null, out = '', keys = null } = {}) {
     return new Promise(res => {
-      const d = document.createElement('div');
+      const d = document.createElement('div'), before = document.activeElement;
       d.className = 'dlg';
       d.innerHTML = `<form><div class="h">${esc(title)}</div>${note ? `<div class="meta block">${esc(note)}</div>` : ''}
         ${fieldsHtml(fields)}
@@ -106,7 +111,7 @@
         setTheme(a.dataset.th);
         d.querySelectorAll('[data-th]').forEach(b => b.classList.toggle('on', b === a));
       }));
-      const done = v => { d.remove(); res(v); };
+      const done = v => { d.remove(); if (pad && app.contains(before)) hold(before); res(v); };
       d.querySelectorAll('[data-lang]').forEach(a => a.addEventListener('click', () =>
         done({ ...Object.fromEntries(new FormData(f)), __lang: a.dataset.lang })));
       f.addEventListener('submit', e => { e.preventDefault(); done(Object.fromEntries(new FormData(f))); });
@@ -346,6 +351,7 @@
     }).join('');
   }
   function render() {
+    held = pad ? keyOf(document.activeElement) : ''; // the rebuild drops the focus
     const keep = Object.fromEntries([...app.querySelectorAll('.col')].map(c => [c.classList[1], c.scrollTop]));
     const c1 = `<div class="h">${t('libraries')}</div>` +
       libs.map((l, i) => `<a class="item${i === lib ? ' on' : ''}" data-lib="${i}">${esc(l.name)}</a>`).join('') +
@@ -409,7 +415,8 @@
       c4.scrollTop = c4.querySelector('.item.on').offsetTop - c4.clientHeight / 2;
     }
     if (!app.querySelector('.col.' + fcol)) fcol = 'c1';
-    if (touch && go) app.scrollTo({ left: app.querySelector('.c' + go)?.offsetLeft, behavior: 'smooth' });
+    if (pad) holdAfterRender();
+    else if (touch && go) app.scrollTo({ left: app.querySelector('.c' + go)?.offsetLeft, behavior: 'smooth' });
     go = 0;
     const fc = app.querySelector('.col.' + fcol);
     fc.classList.add('focus');
@@ -419,6 +426,91 @@
       focusSearch = false;
     }
     if (keynav) { fc.querySelector('.item.on')?.scrollIntoView({ block: 'nearest' }); keynav = false; }
+  }
+
+  // ---- Remote control (pad): arrows move the focus, OK (Enter) presses what has it ----
+  let held = ''; // selector of the focused element, to find it again after a render
+  const PAD = '.item:not(.row),.az-k:not(.off),.stp a:not(.off),select,input,button';
+  const keyOf = e => {
+    if (!app.contains(e)) return '';
+    const a = [...e.attributes].find(x => x.name.startsWith('data-'));
+    return a ? `[${a.name}="${a.value}"]` : e.matches('.q') ? '.q' : '';
+  };
+  const padEls = box => {
+    const els = [...box.querySelectorAll(PAD)].filter(e => e.offsetParent); // without the hidden ones
+    return els.length || box.scrollHeight <= box.clientHeight + 4 ? els : [box]; // column 3: nothing to press, but a long text to scroll
+  };
+  // Where a column is entered: Play, the selected entry, the first entry
+  const entry = box => {
+    const els = box ? padEls(box) : [];
+    return els.find(e => e.matches('[data-play]')) || els.find(e => e.matches('.item.on')) || els.find(e => e.matches('.item')) || els[0];
+  };
+  function hold(e) {
+    if (!e) return;
+    if (!e.matches('input,select,button')) e.tabIndex = -1;
+    e.focus({ preventScroll: true });
+    const c = e.closest('.col');
+    if (!c) { e.scrollIntoView({ block: 'nearest' }); return; }
+    const l = c.offsetLeft, r = l + c.offsetWidth - app.clientWidth;
+    if (l < app.scrollLeft || r > app.scrollLeft) app.scrollTo({ left: l < app.scrollLeft ? l : r, behavior: 'smooth' });
+    if (e === c || c.classList.contains('unfolding')) return; // the page turn distorts the positions
+    const a = e.getBoundingClientRect(), b = c.getBoundingClientRect(), m = 90; // keeps the neighbours in view and clears the Play foot
+    if (a.top < b.top + m) c.scrollTop += a.top - b.top - m;
+    else if (a.bottom > b.bottom - m) c.scrollTop += a.bottom - b.bottom + m;
+  }
+  function holdAfterRender() {
+    if (document.querySelector('.dlg')) return;
+    const to = go === 3 ? (it?.type === 'series' ? 4 : 5) : go; // what was opened: on to the next choice
+    hold((to && entry(app.querySelector('.c' + to))) || (held && app.querySelector(held)) || entry(app.querySelector('.' + fcol)));
+  }
+  // Letter bar, stepper, theme chips and button rows: left and right inside, up and down from line to line
+  const groupOf = e => e.closest('.az,.stp,.themes,.inline,.row');
+  function step(els, e, key) {
+    const d = /Right|Down/.test(key) ? 1 : -1, r = e.getBoundingClientRect(), g = groupOf(e);
+    const mates = g ? els.filter(x => x !== e && groupOf(x) === g).map(x => [x, x.getBoundingClientRect()]) : [];
+    const nearest = (list, far) => list.sort((a, b) => far(a[1]) - far(b[1]))[0]?.[0];
+    if (/Left|Right/.test(key)) return nearest(mates.filter(([, b]) => Math.abs(b.top - r.top) < 20 && d * (b.left - r.left) > 0), b => Math.abs(b.left - r.left));
+    const line = nearest(mates.filter(([, b]) => d * (b.top - r.top) >= 20), b => Math.abs(b.top - r.top) * 1000 + Math.abs(b.left - r.left));
+    if (line) return line;
+    let i = els.indexOf(e) + d;
+    while (g && els[i] && groupOf(els[i]) === g) i += d;
+    const n = els[i], ng = n && groupOf(n), all = ng ? els.filter(x => groupOf(x) === ng) : [];
+    return all.find(x => x.matches('.on')) || all[0] || n;
+  }
+  const nextCol = (c, d) => { // the next column in this direction that has something to hold
+    const cols = [...app.querySelectorAll('.col')];
+    for (let i = cols.indexOf(c) + d; cols[i]; i += d) if (entry(cols[i])) return cols[i];
+  };
+  let okAt = 0; // when OK went down last, 0 = released
+  if (touch) {
+    addEventListener('pointerdown', () => setPad(false), true);
+    addEventListener('keyup', e => { if (e.key === 'Enter') okAt = 0; }, true);
+    addEventListener('keydown', e => {
+      if (!/^(Arrow(Up|Down|Left|Right)|Enter)$/.test(e.key) || (e.isComposing && e.key === 'Enter') || e.ctrlKey || e.altKey || e.metaKey) return;
+      const dlg = document.querySelector('.dlg'), at = document.activeElement, field = at.matches('input');
+      e.stopPropagation(); // not for the desktop keyboard control below
+      setPad(true);
+      const col = dlg || at.closest('.col');
+      if (!col || !col.contains(at)) { e.preventDefault(); hold(dlg ? padEls(dlg)[0] : entry(app.querySelector('.' + fcol))); return; } // the first press shows the cursor
+      if (e.key === 'Enter') {
+        // Held: must not press what gets the focus next. WebView leaves e.repeat false for the OK key; the time limit is for
+        // a keyup that went to the player
+        const again = okAt && e.timeStamp - okAt < 700;
+        okAt = e.timeStamp;
+        if (again) { e.preventDefault(); return; }
+        if (at.matches('.q') && items.length) { e.preventDefault(); hold(entry(col)); } // typed: on to the results
+        else if (at.matches('select')) { // the next value: the system's own list is hard to use with a remote
+          e.preventDefault(); at.selectedIndex = (at.selectedIndex + 1) % at.length;
+          at.dispatchEvent(new Event('change', { bubbles: true }));
+        } else if (!at.matches('button,input')) { e.preventDefault(); at.click(); }
+        return;
+      }
+      const side = /Left|Right/.test(e.key), right = e.key === 'ArrowRight';
+      if (field && side && at.selectionStart !== (right ? at.value.length : 0)) return; // the text cursor moves first
+      e.preventDefault();
+      if (at === col && !side) { col.scrollBy(0, e.key === 'ArrowDown' ? 120 : -120); return; }
+      hold(step(padEls(col), at, e.key) || (side && !dlg && entry(nextCol(col, right ? 1 : -1))));
+    }, true);
   }
 
   // ---- Keyboard: ←→ column, ↑↓ selection, a letter jumps in the list, Enter = play ----
@@ -503,6 +595,12 @@
   window.goBack = () => {
     const x = document.querySelector('.dlg [data-x]');
     if (x) { x.click(); return true; }
+    if (pad) {
+      let to = document.activeElement.closest('.col');
+      do to = to && nextCol(to, -1); while (to && entry(to) === to); // not the column that is only text
+      hold(entry(to));
+      return !!to;
+    }
     const prev = [...app.querySelectorAll('.col')].reverse().find(c => c.offsetLeft < app.scrollLeft - 1);
     if (prev) app.scrollTo({ left: prev.offsetLeft, behavior: 'smooth' });
     return !!prev;

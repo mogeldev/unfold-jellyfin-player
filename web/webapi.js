@@ -32,7 +32,7 @@
     let r;
     try {
       r = await fetch(a.server + path, {
-        method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(15000),
+        method, body: body && JSON.stringify(body), signal: AbortSignal.timeout?.(15000), // shortcut: WebView before 103 has no timeout, drop the ?. when those TVs are gone
         headers: {
           Authorization: `MediaBrowser Client="Unfold", Device="Android", DeviceId="${a.device_id}", Version="${VERSION}"` + (a.token ? `, Token="${a.token}"` : ''),
           'Content-Type': 'application/json', Accept: 'application/json' } });

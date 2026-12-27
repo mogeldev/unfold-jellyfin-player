@@ -82,7 +82,7 @@ body.dragging{user-select:none;cursor:col-resize}
 h1{font-size:1.5em;font-weight:var(--hw,600);line-height:1.15;margin-bottom:.3em}
 .d p{white-space:pre-line;overflow-wrap:anywhere;margin-top:.8em;color:var(--fg);opacity:.8;max-width:42ch}
 .poster{background-size:cover;background-position:center}
-.dlg{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bg) 85%,transparent)}
+.dlg{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;background:var(--bg);background:color-mix(in srgb,var(--bg) 85%,transparent)}
 .dlg form{width:min(380px,90vw);display:flex;flex-direction:column;gap:.8em;padding:1.4em;background:var(--bg);border:var(--bw) solid var(--line);border-radius:var(--radius)}
 .dlg label{display:flex;flex-direction:column;gap:.3em;color:var(--dim);font-size:.85em}
 .dlg input{font:inherit;padding:.5em;color:var(--fg);background:transparent;border:1px solid var(--line);border-radius:var(--radius)}
@@ -137,3 +137,8 @@ html.touch{--fs:16px;--n:3}
 }
 .touch .dlg .inline label:has(select){flex:none!important} /* protocol select at its natural width, else it is cut off on a phone */
 .next{margin-top:1em}
+/* Remote control (html.pad, app.js): the focused element is the cursor, in a colour that stands out in every theme, also on a selected row */
+.pad :focus{outline:3px solid #ffb000;outline-offset:-2px}
+.pad .az{position:static}
+.pad .poster{float:left;width:7.5em;margin:0 1em .6em 0}
+.pad [data-act=help],.pad .note{display:none}
