@@ -47,12 +47,12 @@ fn put(hwnd: isize, attr: u32, v: u32) {
     unsafe { DwmSetWindowAttribute(h(hwnd), attr, &v as *const u32 as _, 4) };
 }
 
-/// Title bar and border in bg, title text in `text` (same as bg = invisible). Older Windows ignores it.
-pub fn set_chrome(hwnd: isize, bg: &str, text: &str) {
+/// Title bar, border and title text in bg, so the title is invisible. Older Windows ignores it.
+pub fn set_chrome(hwnd: isize, bg: &str) {
     let Some(c) = rgb(bg) else { return };
-    put(hwnd, DWMWA_CAPTION_COLOR, colorref(c));
-    put(hwnd, DWMWA_BORDER_COLOR, colorref(c));
-    put(hwnd, DWMWA_TEXT_COLOR, colorref(rgb(text).unwrap_or(c)));
+    for part in [DWMWA_CAPTION_COLOR, DWMWA_BORDER_COLOR, DWMWA_TEXT_COLOR] {
+        put(hwnd, part, colorref(c));
+    }
     let lum = 0.299 * c.0 as f64 + 0.587 * c.1 as f64 + 0.114 * c.2 as f64;
     put(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (lum < 128.0) as u32); // light window buttons on a dark background
 }
@@ -63,7 +63,7 @@ pub fn set_fullscreen_frame(hwnd: isize, on: bool, bg: Option<&str>) {
     if on {
         put(hwnd, DWMWA_BORDER_COLOR, 0xFFFFFFFE); // DWMWA_COLOR_NONE
     } else if let Some(bg) = bg {
-        set_chrome(hwnd, bg, bg);
+        set_chrome(hwnd, bg);
     }
 }
 

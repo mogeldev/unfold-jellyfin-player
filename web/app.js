@@ -176,7 +176,7 @@
       if (v.__lang) { await setLang(v.__lang); error = ''; continue; } // rebuild the dialog in the new language, keeping the input
       // A full address in the server box wins over the protocol box: a pasted https:// must never be sent as http
       const box = v.host.trim(), typed = /^https?(?=:\/\/)/i.exec(box)?.[0].toLowerCase();
-      const [, host, own, path] = box.replace(/^https?:\/\//i, '').match(/^([^\/:]*)(:\d+)?[^\/]*(.*)$/); // path: server behind a base URL (host/jellyfin)
+      const [, host, own, path] = box.replace(/^https?:\/\//i, '').match(/^(\[[^\]]*\]|[^\/:]*)(:\d+)?[^\/]*(.*)$/); // [..]: IPv6; path: server behind a base URL (host/jellyfin)
       const port = own || (typed === 'https' || !v.port.trim() ? '' : ':' + v.port.trim()); // the port box starts with 8096, an http port
       if (!host) { error = t('err_no_server'); continue; }
       const server = `${typed || v.proto}://${host}${port}${path}`;
@@ -216,6 +216,16 @@
     c.st = st;
     sel.s ??= st.sd; // no subtitle chosen yet: the server's default for this user
   };
+  // Another episode or version. If its tracks do not load, the old choice stays: the page still shows it, so Play must play it
+  async function choose(change) {
+    const old = [si, ei, sel], tok = nav;
+    change();
+    const now = sel;
+    try { await ensureTracks(); } catch (e) {
+      if (tok === nav && sel === now) [si, ei, sel] = old;
+      throw e;
+    }
+  }
   const selectItem = guard(async i => {
     const tok = ++nav, d = await call('detail', items[i].id);
     if (tok !== nav) return;
@@ -268,6 +278,8 @@
   // Like an open book: one image of the UI; the left half stays, the right half
   // turns as a leaf around the middle to the left (front = image, back = paper). Back = animation in reverse.
   let flip = null;
+  // The turn has ended. The limit: without drawn frames an animation never finishes, and the cover must not stay
+  const turned = f => Promise.race([f.anims[0].finished, new Promise(r => setTimeout(r, 2000))]);
   async function pageOut() {
     if (reduceMotion || flip) return;
     const snap = raw.snapshot && (await raw.snapshot()).data;
@@ -290,7 +302,7 @@
         cast.animate([{ opacity: 0 }, { opacity: 1, offset: .4 }, { opacity: 0 }], o),
         shade.animate([{ opacity: 0 }, { opacity: 1 }], o)]
     };
-    await flip.anims[0].finished;
+    await turned(flip);
   }
   // frame: last video frame from mpv; it covers the leaf back and the right side so the transition begins seamlessly.
   // Back/Esc: the backend calls this before mpv quits and waits until the frame is decoded and in place.
@@ -309,7 +321,7 @@
     await window.prepareBack(frame); // end of file: the frame only arrives now
     const f = flip; flip = null;
     f.anims.forEach(a => a.reverse());
-    await f.anims[0].finished;
+    await turned(f);
     f.el.remove();
   }
 
@@ -346,8 +358,10 @@
   });
 
   // After mpv ends: reload the watched state
-  window.onPlaybackEnded = guard(async (frame, fs) => {
+  // failed: mpv could not open the video
+  window.onPlaybackEnded = guard(async (frame, fs, failed) => {
     wake(); // no input reached the page during the video
+    if (failed) say(t('play_failed'), 7000);
     fsOn = !!fs; // fullscreen may have been toggled in the video: update the switch
     app.querySelector('[data-fs]')?.classList.toggle('swon', fsOn);
     await reload(pageBack(frame));
@@ -407,20 +421,34 @@
     };
     // Columns appear step by step: only 1 at first, 2 after a library click, all after an entry click
     if (!it) { commit(lib < 0 && !searchOn ? [[1, c1]] : [[1, c1], [2, c2]]); return; }
-    const cur = target();
     const c3 = `<div class="d"><div class="poster" style="--hue:${hue(it.name)};${it.poster ? `background-image:url('${esc(it.poster)}')` : ''}"></div><h1>${esc(it.name)}</h1>
       <div class="meta">${esc(it.year)} · ${it.type === 'movie' ? esc(it.min) + ' ' + t('min') : t('seasons', { n: it.seasons.length })}${it.seen ? ' · ' + t('watched') : ''}</div>${!touch ? '' : it.type === 'series' ? `<button class="play next" data-go="4">${t('episodes')}</button>` : `<button class="play next" data-go="5">${t('audio')} · ${t('subtitles')}</button>`}<p>${esc(it.ov)}</p></div>`; // touch: the way on from this column
     const c4 = it.type !== 'series' ? '' : `<div class="h">${t('episodes')}</div>` + it.seasons.map((s, a) =>
       `<div class="letter">${esc(t('season', { n: s.n }))}</div>` + s.eps.map((e, b) =>
         `<a class="item${a === si && b === ei ? ' on' : ''}${e.seen ? ' seen' : ''}" data-ep="${a}.${b}"><span>${e.seen ? '✓' : '○'} ${esc(e.n)}. ${esc(e.t)}</span><span class="meta">${esc(e.min)} ${t('min')}</span></a>`).join('')).join('');
+    commit([[1, c1], [2, c2], [3, c3], ...(it.type === 'series' ? [[4, c4]] : []), [5, tracksHtml()]]);
+  }
+
+  // Column 5: tracks and Play
+  function tracksHtml() {
+    const cur = target();
     const title = it.type === 'movie' ? it.name : `S${it.seasons[si].n}E${cur.n} · ${cur.t}`;
     // 'subs_off': the last subtitle entry is always “Off”, the text comes from the language file
     const list = (k, label) => `<div class="h">${label}</div>` + (k === 'ver' ? cur.st.vers : cur.st?.[k] || []).map((n, i, arr) =>
       `<a class="item${sel[k] === i ? ' on' : ''}" data-st="${k}.${i}"><span>${esc(k === 's' && i === arr.length - 1 ? t('subs_off') : n)}</span><span class="mark">${sel[k] === i ? '●' : ''}</span></a>`).join('');
-    const c5 = `<div class="d"><h1>${esc(title)}</h1><div class="meta">${it.type === 'series' ? esc(it.name) + ' · ' : ''}${esc(cur.min)} ${t('min')}</div></div>` +
+    return `<div class="d"><h1>${esc(title)}</h1><div class="meta">${it.type === 'series' ? esc(it.name) + ' · ' : ''}${esc(cur.min)} ${t('min')}</div></div>` +
       (cur.st?.vers ? list('ver', t('version')) : '') + list('v', t('video')) + list('a', t('audio')) + list('s', t('subtitles')) +
       `<div class="foot"><button class="play" data-play>${t('play')}</button><div class="note">${t('play_note')}</div></div>`;
-    commit([[1, c1], [2, c2], [3, c3], ...(it.type === 'series' ? [[4, c4]] : []), [5, c5]]);
+  }
+  // Another track: only column 5 changes. render() would rebuild the whole list, slow for a big library on a TV
+  function renderTracks() {
+    const c = app.querySelector('.c5'), top = c.scrollTop;
+    held = pad ? keyOf(document.activeElement) : '';
+    c.innerHTML = tracksHtml();
+    c.scrollTop = top;
+    go = 0;
+    markFocus();
+    if (held) hold(app.querySelector(held));
   }
 
   // Back: the old columns (always the trailing ones) stay as a copy on top of the window and fold shut from right to left
@@ -437,6 +465,7 @@
     });
   }
 
+  const markFocus = () => app.querySelectorAll('.col').forEach(c => c.classList.toggle('focus', c.classList.contains(fcol)));
   function finish(keep, added) {
     layout(added);
     app.querySelectorAll('.col').forEach(c => c.scrollTop = keep[c.classList[1]] || 0);
@@ -555,7 +584,7 @@
     if (k === 'ArrowLeft' || k === 'ArrowRight') {
       e.preventDefault();
       fcol = cols[Math.max(0, Math.min(cols.length - 1, cols.indexOf(fcol) + (k === 'ArrowRight' ? 1 : -1)))];
-      app.querySelectorAll('.col').forEach(c => c.classList.toggle('focus', c.classList.contains(fcol))); // nothing else changes
+      markFocus(); // nothing else changes
       return;
     }
     if (k === 'Enter') { e.preventDefault(); app.querySelector('[data-play]')?.click(); return; }
@@ -675,11 +704,11 @@
     else if ((x = q('sc'))) setScale(scale + +x.dataset.sc);
     else if ((x = q('lib'))) return selectLib(+x.dataset.lib);
     else if ((x = q('item'))) return selectItem(+x.dataset.item);
-    else if ((x = q('ep'))) { [si, ei] = x.dataset.ep.split('.').map(Number); resetSel(); await ensureTracks(); }
+    else if ((x = q('ep'))) await choose(() => { [si, ei] = x.dataset.ep.split('.').map(Number); resetSel(); });
     else if ((x = q('st'))) {
       const [k, i] = x.dataset.st.split('.');
-      if (k === 'ver') { resetSel(); sel.ver = +i; await ensureTracks(); } // another version has its own tracks
-      else sel[k] = +i;
+      if (k !== 'ver') { sel[k] = +i; renderTracks(); return; }
+      await choose(() => { resetSel(); sel.ver = +i; }); // another version has its own tracks
     }
     else if ((x = q('act'))) {
       if (x.dataset.act === 'search') { openSearch(); return; }

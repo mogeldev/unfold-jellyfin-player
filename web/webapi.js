@@ -29,17 +29,17 @@
   async function req(a, method, path, params, body) {
     if (params) path += '?' + new URLSearchParams(params);
     if (native) return unwrap(await native.http(method, path, body ?? null));
-    let r;
+    let r, raw;
     try {
       r = await fetch(a.server + path, {
         method, body: body && JSON.stringify(body), signal: AbortSignal.timeout?.(15000), // shortcut: WebView before 103 has no timeout, drop the ?. when those TVs are gone
         headers: {
           Authorization: `MediaBrowser Client="Unfold", Device="Android", DeviceId="${a.device_id}", Version="${VERSION}"` + (a.token ? `, Token="${a.token}"` : ''),
           'Content-Type': 'application/json', Accept: 'application/json' } });
+      raw = await r.text(); // the time limit covers the body too
     } catch (e) { throw new AppError('unreachable', { reason: e.message }); }
     if (r.status === 401) throw new AppError('auth');
     if (!r.ok) throw new AppError('server_error', { code: r.status });
-    const raw = await r.text();
     return raw ? JSON.parse(raw) : null;
   }
   // Sign-in outside Windows. The same account (server + user, case-insensitive) is only updated
@@ -57,7 +57,7 @@
   const quickReq = (...x) => req(...x).catch(e => {
     throw e.code === 'auth' ? new AppError('quick_off') : e.code === 'server_error' && e.params.code === 404 ? new AppError('quick_expired') : e;
   });
-  const item = (a, id) => req(a, 'GET', `/Users/${a.user_id}/Items/${encodeURIComponent(id)}`);
+  const item = (a, id) => req(a, 'GET', `/Items/${encodeURIComponent(id)}`, { userId: a.user_id });
 
   // Jellyfin descriptions often contain HTML (<br>, <i> …): plain text with line breaks
   const text = s => new DOMParser().parseFromString((s || '').replace(/<br\s*\/?>/gi, '\n'), 'text/html').body.textContent.trim();
@@ -103,7 +103,7 @@
     const tracks = { ...(st.v.length ? { vid: String(v + 1) } : {}), ...(st.a.length ? { aid: String(a + 1) } : {}),
       ...(st.s.length > 1 ? { sid: (sub ?? st.sd) === st.s.length - 1 ? 'no' : String((sub ?? st.sd) + 1) } : {}) };
     // The playback report; the position is added when it is sent
-    const info = { ItemId: id, MediaSourceId: msId, PlaySessionId: psid, PlayMethod: 'DirectStream', CanSeek: true, IsPaused: false,
+    const info = { ItemId: id, MediaSourceId: msId, PlaySessionId: psid, PlayMethod: 'DirectStream', CanSeek: true, // IsPaused is added when it is sent
       ...(runtime ? { RunTimeTicks: runtime } : {}) };
     if (native) { // the shell starts mpv, reports the position and calls window.onPlaybackEnded
       unwrap(await native.mpv({ path, subs, title, ...tracks, start: resume / 1000, report: info }, colors));
@@ -112,14 +112,17 @@
     const p = { url: acct.server + path, title, id, position: resume, ...tracks, subs: subs.map(s => acct.server + s) };
     if (!window.Android) return { cmd: JSON.stringify({ ...p, url: undefined, subs: p.subs.length }) }; // browser preview
     // kind: '' (start), '/Progress' or '/Stopped'; reporting must never disturb playback
-    const report = (kind, ms) => req(acct, 'POST', '/Sessions/Playing' + kind, null, { ...info, PositionTicks: Math.round(ms * MS) }).catch(() => {});
+    // One after the other: a progress report arriving after '/Stopped' would show the title as still playing
+    let sent = Promise.resolve();
+    const report = (kind, ms, paused = false) => sent = sent.then(() =>
+      req(acct, 'POST', '/Sessions/Playing' + kind, null, { ...info, IsPaused: paused, PositionTicks: Math.round(ms * MS) }).catch(() => {}));
     // Picture-in-picture keeps the library usable: end the running title first, the player then takes the new one
     await endSession?.(window.Android.position());
     window.Android.play(JSON.stringify(p));
     report('', resume);
     // The last position the player gave. 0 and -1 are never reported: the server would forget the resume point
     let last = resume;
-    const timer = setInterval(() => { const ms = window.Android.position(); if (ms > 0) report('/Progress', last = ms); }, 10000);
+    const timer = setInterval(() => { const ms = window.Android.position(); if (ms > 0) report('/Progress', last = ms, window.Android.paused()); }, 10000);
     endSession = pos => { endSession = null; clearInterval(timer); return report('/Stopped', pos > 0 ? pos : last); };
     // Called by MainActivity when the player closes, with the last position in ms (-1 or 0: the player has none).
     // "Watched" is decided by the server from the position.
@@ -195,7 +198,7 @@
   };
   window.WEBAPI = Object.fromEntries(Object.entries(api).map(([k, f]) => [k, async (...a) => {
     try { return { ok: true, data: await f(...a) }; }
-    catch (e) { return e.code ? { ok: false, code: e.code, params: e.params } : { ok: false, error: e.name === 'Error' ? e.message : `${e.name}: ${e.message}` }; }
+    catch (e) { return e instanceof AppError ? { ok: false, code: e.code, params: e.params } : { ok: false, error: e.name === 'Error' ? e.message : `${e.name}: ${e.message}` }; }
   }]));
   if (native) { // accounts, settings and the window belong to the shell
     delete window.WEBAPI.player_settings;

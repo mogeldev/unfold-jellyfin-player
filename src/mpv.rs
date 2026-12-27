@@ -21,6 +21,10 @@ struct EventProperty {
     data: *mut c_void,
 }
 #[repr(C)]
+struct EndFile {
+    reason: c_int, // the fields after it are not used
+}
+#[repr(C)]
 struct ClientMessage {
     num_args: c_int,
     args: *const *const c_char,
@@ -48,6 +52,7 @@ const NODE_MAP: c_int = 8;
 const NODE_BYTES: c_int = 9;
 const SHUTDOWN: c_int = 1;
 const END_FILE: c_int = 7;
+const END_FILE_ERROR: c_int = 4; // EndFile.reason
 const FILE_LOADED: c_int = 8;
 const CLIENT_MESSAGE: c_int = 16;
 const PROPERTY_CHANGE: c_int = 22;
@@ -129,6 +134,10 @@ impl Player {
         }
     }
 
+    pub fn ended(&self) -> bool {
+        *self.ctx.lock().unwrap() == 0
+    }
+
     /// What the mpv window shows right now (video, letterbox, OSD): (width, height, bytes per row, BGRA pixels).
     pub fn screenshot(&self) -> Option<(usize, usize, usize, Vec<u8>)> {
         let ctx = self.ctx.lock().unwrap();
@@ -199,12 +208,13 @@ pub struct Launch {
     pub sub_files: Vec<String>,
 }
 
-/// Starts mpv and returns at once. on_progress(pos_s) about every 10 s, on_stop(pos_s) on exit.
+/// Starts mpv and returns at once. on_progress(pos_s, paused) about every 10 s and when it is paused or resumed,
+/// on_stop(pos_s, failed) on exit; failed: the video could not be opened or played.
 /// With wid mpv renders into that window (embedded), otherwise into its own.
 pub fn launch(
     p: Launch,
-    on_progress: impl Fn(f64) + Send + Sync + 'static,
-    on_stop: impl FnOnce(f64) + Send + 'static,
+    on_progress: impl Fn(f64, bool) + Send + Sync + 'static,
+    on_stop: impl FnOnce(f64, bool) + Send + 'static,
     on_fullscreen: Option<Box<dyn Fn(bool) + Send>>,
     on_quit: Option<Box<dyn Fn() + Send + Sync>>,
 ) -> Result<Arc<Player>, AppError> {
@@ -244,6 +254,7 @@ pub fn launch(
             return Err(AppError::code("libmpv"));
         }
         (l.observe_property)(ctx, 1, c"time-pos".as_ptr(), FMT_DOUBLE);
+        (l.observe_property)(ctx, 3, c"pause".as_ptr(), FMT_FLAG);
     }
     let embedded = p.wid.is_some();
     let player = Arc::new(Player { ctx: Mutex::new(ctx as usize), quitting: AtomicBool::new(false), on_quit });
@@ -265,10 +276,21 @@ pub fn launch(
         // loading), reporting 0 would erase the resume point on the server
         let (mut pos, mut last) = (p.start, Instant::now());
         let mut at_start = true; // the first fullscreen value comes from the options, not from a key or button
-        loop {
-            let ev = unsafe { &*(l.wait_event)(ctx, -1.0) };
+        let mut paused = false;
+        let progress = |pos: f64, paused: bool| {
+            let f = on_progress.clone();
+            std::thread::spawn(move || f(pos, paused)); // do not block the mpv event thread (HTTP)
+        };
+        let failed = loop {
+            // the time limit is for a pause: no events come then, but the server drops a player it does not hear from for 5 min
+            let ev = unsafe { &*(l.wait_event)(ctx, 10.0) };
+            if last.elapsed().as_secs() >= 10 {
+                last = Instant::now();
+                progress(pos, paused);
+            }
             match ev.id {
-                SHUTDOWN | END_FILE => break,
+                SHUTDOWN => break false,
+                END_FILE => break unsafe { (*(ev.data as *const EndFile)).reason == END_FILE_ERROR },
                 FILE_LOADED => {
                     for u in &p.sub_files {
                         pl.command(&["sub-add", u, "auto"]); // they become tracks after the embedded ones, in this order
@@ -290,10 +312,11 @@ pub fn launch(
                     }
                     if ev.reply == 1 && pr.format == FMT_DOUBLE {
                         pos = *(pr.data as *const f64);
-                        if last.elapsed().as_secs() >= 10 {
+                    } else if ev.reply == 3 && pr.format == FMT_FLAG {
+                        let now = *(pr.data as *const c_int) != 0;
+                        if std::mem::replace(&mut paused, now) != now {
                             last = Instant::now();
-                            let f = on_progress.clone();
-                            std::thread::spawn(move || f(pos)); // do not block the mpv event thread (HTTP)
+                            progress(pos, paused);
                         }
                     } else if ev.reply == 2 && pr.format == FMT_FLAG {
                         let first = std::mem::replace(&mut at_start, false);
@@ -309,10 +332,10 @@ pub fn launch(
                 },
                 _ => {}
             }
-        }
+        };
         *pl.ctx.lock().unwrap() = 0;
         unsafe { (l.terminate_destroy)(ctx) };
-        on_stop(pos);
+        on_stop(pos, failed);
     });
     Ok(player)
 }

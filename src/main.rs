@@ -203,7 +203,7 @@ impl App {
             "set_chrome" => {
                 // Title bar and border in the theme background colour
                 let bg = arg_s(a, 0);
-                win::set_chrome(self.hwnd, &bg, &bg);
+                win::set_chrome(self.hwnd, &bg);
                 if self.fs.load(Ordering::SeqCst) {
                     win::set_fullscreen_frame(self.hwnd, true, None); // theme change while fullscreen: keep the border off
                 }
@@ -257,6 +257,8 @@ impl App {
 
         let slot: Arc<Mutex<Option<Arc<mpv::Player>>>> = Default::default();
         let frame: Arc<Mutex<Option<String>>> = Default::default();
+        // Reports go out one at a time, and none after "Stopped": the server would show the title as still playing
+        let ended: Arc<Mutex<bool>> = Default::default();
         // Embedded (default); otherwise mpv plays in its own window
         let embed = self.cfg.lock().unwrap()["embed"].as_bool().unwrap_or(true);
         let wid = embed.then(|| {
@@ -294,25 +296,33 @@ impl App {
             }
         };
         let progress = {
-            let (jf, info, grab) = (jf.clone(), info.clone(), grab.clone());
-            move |pos: f64| {
+            let (jf, info, grab, ended) = (jf.clone(), info.clone(), grab.clone(), ended.clone());
+            move |pos: f64, paused: bool| {
                 if runtime.is_some_and(|r| pos > r / TICKS - 20.0) {
                     grab(); // fallback when mpv ends by itself (end of file): only needed near the end
                 }
-                jf.report("Progress", &info, pos);
+                let ended = ended.lock().unwrap();
+                if !*ended {
+                    jf.report("Progress", &info, pos, paused);
+                }
             }
         };
         let stopped = {
-            let (app, jf, info, frame) = (self.clone(), jf.clone(), info.clone(), frame.clone());
-            move |pos: f64| {
+            let (app, jf, info, frame, slot, ended) = (self.clone(), jf.clone(), info.clone(), frame.clone(), slot.clone(), ended.clone());
+            move |pos: f64, failed: bool| {
+                *slot.lock().unwrap() = None; // the player holds `grab`, which holds this slot: left alone, neither is ever freed
                 if wid.is_some() {
                     win::embed_hide(); // fullscreen stays as it currently is
                     app.send(Ev::ShowWeb(true));
                 }
                 app.playing.store(false, Ordering::SeqCst);
-                jf.report("Stopped", &info, pos);
-                let img = frame.lock().unwrap().clone();
-                app.eval(format!("window.onPlaybackEnded && window.onPlaybackEnded({}, {})", json!(img), app.fs.load(Ordering::SeqCst)));
+                {
+                    let mut ended = ended.lock().unwrap();
+                    *ended = true;
+                    jf.report("Stopped", &info, pos, false);
+                }
+                let img = frame.lock().unwrap().take();
+                app.eval(format!("window.onPlaybackEnded && window.onPlaybackEnded({}, {}, {failed})", json!(img), app.fs.load(Ordering::SeqCst)));
                 if app.closing.load(Ordering::SeqCst) {
                     app.send(Ev::Exit);
                 }
@@ -334,10 +344,18 @@ impl App {
             })?;
         *self.current.lock().unwrap() = Some(player.clone());
         if let Some(w) = wid {
-            *slot.lock().unwrap() = Some(player);
+            let mut slot = slot.lock().unwrap();
+            if !player.ended() {
+                *slot = Some(player);
+            }
+            drop(slot);
             std::thread::spawn(move || win::enable_input(w));
         }
-        jf.report("", &info, resume); // only once mpv runs, else the server keeps a ghost session
+        // only once mpv runs, and not when it has stopped again already, else the server keeps a ghost session
+        let ended = ended.lock().unwrap();
+        if !*ended {
+            jf.report("", &info, resume, false);
+        }
         Ok(json!({}))
     }
 }

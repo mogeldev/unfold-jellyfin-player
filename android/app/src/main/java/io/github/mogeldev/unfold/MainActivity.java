@@ -94,6 +94,13 @@ public class MainActivity extends Activity {
         return p == null ? -1 : (int) p.currentPositionMs();
     }
 
+    /** Called from webapi.js for the progress reports. */
+    @JavascriptInterface
+    public boolean paused() {
+        MediaPlaybackService p = player;
+        return p != null && p.isPaused();
+    }
+
     /** For the Authorization header in webapi.js. */
     @JavascriptInterface
     public String version() {

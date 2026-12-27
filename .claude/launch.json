@@ -3,8 +3,8 @@
   "configurations": [
     {
       "name": "designs",
-      "runtimeExecutable": "deno",
-      "runtimeArgs": ["run", "--allow-net", "--allow-read", ".claude/serve.ts"],
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8123", "--bind", "127.0.0.1", "--directory", "web"],
       "port": 8123
     }
   ]

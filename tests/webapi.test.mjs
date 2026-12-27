@@ -16,19 +16,20 @@ const movie = id => ({ Id: id, Name: id, Type: 'Movie', RunTimeTicks: 72e9, User
 function load({ windows = false } = {}) {
   const reports = [], requests = [], played = [], timers = new Set(), window = {}, saved = [];
   const quick = { status: 200, entered: false }; // the server's side of Quick Connect
-  let position = -1;
+  const net = {}; // bodyFails: the time runs out during the answer; slow: a promise the progress reports wait for
+  let position = -1, paused = false;
   function serve(method, path, body) {
     const u = new URL(path, 'http://jf');
     requests.push(u.pathname + u.search);
     if (u.pathname.startsWith('/Sessions/Playing')) {
-      reports.push([u.pathname.slice('/Sessions/Playing'.length), body.ItemId, body.PositionTicks / 1e7]);
+      reports.push([u.pathname.slice('/Sessions/Playing'.length), body.ItemId, body.PositionTicks / 1e7, ...(body.IsPaused ? ['paused'] : [])]);
       return null;
     }
     if (u.pathname === '/QuickConnect/Initiate') return { Code: '123456', Secret: 's3' };
     if (u.pathname === '/QuickConnect/Connect') return { Authenticated: quick.entered };
     if (u.pathname === '/Users/AuthenticateWithQuickConnect') return { AccessToken: 'new', User: { Id: 'u1', Name: quick.name || 'Me' } };
     if (u.pathname.endsWith('/PlaybackInfo')) return { PlaySessionId: 'ps' };
-    if (u.pathname.startsWith('/Users/u1/Items/')) return movie(u.pathname.split('/').pop());
+    if (u.pathname.startsWith('/Items/')) return movie(u.pathname.split('/').pop());
     if (u.pathname === '/Items') return { Items: [{ Id: 'v', Name: 'Holiday', SortName: 'holiday', Type: 'Video' },
       { Id: 'x', Name: 'Holiday: deleted scene', Type: 'Video', ExtraType: 'DeletedScene' }] };
     return {};
@@ -41,7 +42,7 @@ function load({ windows = false } = {}) {
       mpv: async p => { played.push(plain(p)); return { ok: true, data: {} }; },
     } };
   } else {
-    window.Android = { play: json => played.push(JSON.parse(json)), position: () => position, version: () => '1.0' };
+    window.Android = { play: json => played.push(JSON.parse(json)), position: () => position, paused: () => paused, version: () => '1.0' };
   }
   vm.runInContext(source, vm.createContext({
     window, location: { hash: '' }, URL, URLSearchParams, AbortSignal, crypto,
@@ -49,14 +50,18 @@ function load({ windows = false } = {}) {
     setInterval: f => { const t = { f }; timers.add(t); return t; },
     clearInterval: t => timers.delete(t),
     fetch: async (url, o) => {
-      const u = new URL(url), data = serve(o.method, u.pathname + u.search, o.body && JSON.parse(o.body));
-      if (u.pathname.startsWith('/QuickConnect') && quick.status !== 200) return { ok: false, status: quick.status };
+      const u = new URL(url);
+      if (u.pathname.endsWith('/Progress')) await net.slow;
+      const data = serve(o.method, u.pathname + u.search, o.body && JSON.parse(o.body));
+      if (net.bodyFails) return { ok: true, status: 200, text: async () => { throw new DOMException('signal timed out', 'TimeoutError'); } };
+      if (u.pathname.startsWith('/QuickConnect') && quick.status !== 200) return { ok: false, status: quick.status, text: async () => '' };
       return { ok: true, status: 200, text: async () => data ? JSON.stringify(data) : '' };
     },
   }));
   return {
-    api: window.WEBAPI, window, quick, saved, reports, requests, played, timers,
+    api: window.WEBAPI, window, quick, net, saved, reports, requests, played, timers,
     at: ms => { position = ms; },
+    pause: on => { paused = on; },
     tick: ms => { position = ms; timers.forEach(t => t.f()); },
   };
 }
@@ -95,6 +100,32 @@ test('Android: another title while one plays ends the first one where it was', a
   assert.equal(app.timers.size, 1);
   await app.window.onPlayerResult(2_500_000);
   assert.deepEqual(app.reports.at(-1), ['/Stopped', 'b', 2500]);
+});
+
+test('Android: a pause is reported', async () => {
+  const app = load();
+  await play(app);
+  app.pause(true);
+  app.tick(2_000_000);
+  await app.window.onPlayerResult(2_000_000);
+  assert.deepEqual(app.reports.slice(1), [['/Progress', 'a', 2000, 'paused'], ['/Stopped', 'a', 2000]]);
+});
+
+test('Android: a slow progress report never arrives after the end', async () => {
+  const app = load();
+  let go; app.net.slow = new Promise(r => { go = r; });
+  await play(app);
+  app.tick(2_000_000);
+  const end = app.window.onPlayerResult(2_005_000);
+  setTimeout(go, 20);
+  await end;
+  assert.deepEqual(app.reports.map(r => r[0]), ['', '/Progress', '/Stopped']);
+});
+
+test('time running out during the answer counts as unreachable', async () => {
+  const app = load();
+  app.net.bodyFails = true;
+  assert.equal((await app.api.libraries()).code, 'unreachable');
 });
 
 test('tracks: mpv numbers, the server\'s default subtitle, no token in addresses', async () => {

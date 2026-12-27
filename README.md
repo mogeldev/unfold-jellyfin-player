@@ -35,7 +35,7 @@ Unfold is under the [MIT licence](LICENSE). The Windows downloads include libmpv
 winget install Rustlang.Rustup   # plus Visual Studio Build Tools (C++ and Windows SDK)
 .\tools\fetch_libmpv.ps1         # once, needs 7-Zip
 cargo run                        # JF_DEBUG=1 for dev tools
-cargo test                       # and: node --test tests/webapi.test.mjs
+cargo test                       # and: node --test "tests/*.test.mjs"
 ```
 
 ## Build the installer and the portable zip (Windows)

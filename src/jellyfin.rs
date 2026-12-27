@@ -149,11 +149,12 @@ impl Jellyfin {
         let _ = self.req("POST", "/Sessions/Logout", None);
     }
 
-    /// kind: "" (start), "Progress" or "Stopped"; info: the report without the position (web/webapi.js).
+    /// kind: "" (start), "Progress" or "Stopped"; info: the report without position and pause (web/webapi.js).
     /// Reporting must never disturb playback, so errors are dropped.
-    pub fn report(&self, kind: &str, info: &Value, pos_s: f64) {
+    pub fn report(&self, kind: &str, info: &Value, pos_s: f64, paused: bool) {
         let mut body = info.clone();
         body["PositionTicks"] = json!((pos_s * TICKS) as i64);
+        body["IsPaused"] = json!(paused);
         let path = if kind.is_empty() { "/Sessions/Playing".to_string() } else { format!("/Sessions/Playing/{kind}") };
         let _ = self.req("POST", &path, Some(body));
     }

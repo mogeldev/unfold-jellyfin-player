@@ -73,12 +73,12 @@ web/app.js ──► web/webapi.js  (fetch + localStorage)
 | Libraries | `GET /UserViews?userId=` |
 | Contents | `GET /Items?ParentId&Recursive&IncludeItemTypes=Movie,Series,Video&Fields=ProductionYear,SortName&SortBy=SortName` (`Video` = home videos; items with `ExtraType`, i.e. bonus clips, are dropped) |
 | Search | `GET /Items?searchTerm&Recursive&IncludeItemTypes=Movie,Series,Video&Limit=100` |
-| Details | `GET /Users/{uid}/Items/{id}` (incl. `MediaSources[0].MediaStreams`, `UserData`) |
+| Details | `GET /Items/{id}?userId=` (incl. `MediaSources[0].MediaStreams`, `UserData`) |
 | Episodes | `GET /Shows/{id}/Episodes?userId&IsMissing=false&IsVirtualUnAired=false` (without tracks; the selected episode's tracks come from its Details call, so long series stay fast) |
 | Poster | `/Items/{id}/Images/Primary?maxHeight&tag` (only if `ImageTags.Primary`) |
 | Start | `POST /Items/{id}/PlaybackInfo` → `PlaySessionId` |
 | Stream | `/Videos/{id}/stream?static=true&MediaSourceId&PlaySessionId&DeviceId` (no token: posters, streams and subtitles need none, and addresses end up in logs) |
-| Report | `POST /Sessions/Playing`, `/Playing/Progress` (every ~10 s), `/Playing/Stopped` with `PositionTicks`, `RunTimeTicks`, `PlaySessionId` |
+| Report | `POST /Sessions/Playing`, `/Playing/Progress` (every ~10 s, also while paused: the server drops a player it does not hear from for 5 min), `/Playing/Stopped` with `PositionTicks`, `RunTimeTicks`, `PlaySessionId`, `IsPaused`; one after the other, nothing after Stopped |
 
 Versions: a title with several files has several `MediaSources`; `st.vers` (names) and `st.ver` (index) come with the tracks, `tracks(id, ver)` loads the tracks of another version and `play(…, colors, ver)` streams that `MediaSourceId` (also for its external subtitles). The Android `webapi.js` does the same.
 
@@ -99,20 +99,21 @@ Versions: a title with several files has several `MediaSources`; `st.vers` (name
 
 ## Tools
 - `tools\build.ps1`: release build into `dist\Unfold`; `tools\make_installer.ps1`: that plus the Inno Setup installer and the portable zip in `installer\out`; `tools\fetch_libmpv.ps1`: downloads `lib\libmpv-2.dll` (GPL-3.0: the build puts `licenses\` next to it; update `licenses\libmpv.txt` with the release tag); `tools\make_icon.py` (Python + Pillow, rarely needed): regenerates `assets\icon.*`.
-- `.claude/serve.ts`: tiny Deno server for the browser preview of `web/` with `#mock`.
+- `tools/check_native.py` (also in CI): do the APKs' native libraries load on the oldest Android version we promise?
+- Browser preview of `web/`: `python -m http.server 8123 --directory web`, then `http://localhost:8123/#mock`.
 
 ## Run
 ```
 .\tools\fetch_libmpv.ps1   # once, needs 7-Zip
 cargo run                  # JF_DEBUG=1 for dev tools
 cargo test                              # Rust unit tests
-node --test tests/webapi.test.mjs       # web/webapi.js against a fake server and player
+node --test "tests/*.test.mjs"          # web/webapi.js against a fake server and player, web/app.js in headless Edge
 ```
 The version number lives in `Cargo.toml`; the Android build, the installer and the exe take it from there (`versionCode` in `android/app/build.gradle` is counted up by hand).
 Requirements: Rust (rustup, MSVC toolchain), Visual Studio Build Tools with the Windows SDK, the WebView2 runtime (part of Windows 10/11).
 
 ## Languages (i18n)
-- All texts live in `web/locales/<code>.js` (currently `en`, `de`); `web/i18n.js` provides `I18N.t(key, {vars})` with placeholders `{name}`, plurals via `key_one`/`key_other` (`t('seasons', {n})`) and a fallback to English.
+- All texts live in `web/locales/<code>.js` (`en` is the reference); `web/i18n.js` provides `I18N.t(key, {vars})` with placeholders `{name}`, plurals via `key_one`/`key_other` (`t('seasons', {n})`) and a fallback to English.
 - New language: create `locales/xx.js` following `en.js` (incl. `_name`) and include it in `web/index.html`. It shows up automatically in the login dialog and in the settings.
 - Start: saved language (`lang` in the config), otherwise the system language, otherwise English. Switch in the login dialog or under settings.
 - The backend translates nothing: errors are `AppError::Code(code, params)` and arrive as `err_<code>` in the frontend. The label of the back button is supplied by the frontend when playing.

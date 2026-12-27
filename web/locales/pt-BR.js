@@ -12,6 +12,7 @@
   sign_in: 'Entrar', sign_out: 'Sair', close: 'Fechar', cancel: 'Cancelar', save: 'Salvar', ok: 'OK', saved: 'Salvo',
   playback: 'Reprodução', play_embedded: 'Na janela do app', play_external: 'Janela separada', mpv_opts: 'Opções do mpv, ex.: hwdec=auto',
   player_settings: 'Configurações do player',
+  play_failed: 'Não foi possível abrir o vídeo. O arquivo ainda está no servidor?',
   mpv_started: 'mpv iniciado', error: 'Erro: {msg}',
   help: 'Ajuda', help_library: 'Biblioteca', help_playback: 'Durante a reprodução',
   k_cols: 'Trocar de coluna', k_sel: 'Selecionar', k_letter: 'Ir para a letra (lista)', k_play: 'Reproduzir', k_search: 'Busca',
