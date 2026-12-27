@@ -19,6 +19,10 @@
   k_back: 'Back to the library', k_space: 'Space', k_pause: 'Pause / resume', k_seek: '5 s back / forward',
   k_seek_long: '1 min forward / back', k_subs: 'Next subtitle', k_audio: 'Next audio track',
   err_no_server: 'Server address is missing',
+  quick: 'Quick Connect', // the name in Jellyfin, the same in every language
+  quick_note: 'On a device where you are signed in to Jellyfin, open your user menu → Quick Connect and enter this code:',
+  err_quick_off: 'Quick Connect is switched off on this server',
+  err_quick_expired: 'The code has expired. Please try again.',
   err_auth: 'Sign-in failed or session expired',
   err_server_error: 'Server error {code}',
   err_unreachable: 'Server unreachable: {reason}',

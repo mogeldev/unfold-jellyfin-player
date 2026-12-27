@@ -7,6 +7,7 @@ A lean desktop player for [Jellyfin](https://jellyfin.org). It only shows your l
 - Search (`/`), A–Z letter bar, full keyboard control
 - Themes: terminal, nord, blueprint, oled (true black, warm colours, burn-in protection)
 - Languages: English, German, French, Spanish, Portuguese (Portugal and Brazil), Chinese (Simplified and Traditional). Translations are welcome: copy `web/locales/en.js`, translate the values and add a `<script>` line in `web/index.html`
+- Sign in with user name and password or with Quick Connect (Jellyfin 10.9 or newer): no typing of a password on the TV
 - Watched state and progress are reported back to the server; playback resumes where you left off
 - Book-style page-turn animations when opening columns and when starting or leaving playback
 

@@ -25,7 +25,7 @@ use wry::{WebContext, WebViewBuilder, WebViewExtWindows};
 
 const TITLE: &str = "Unfold – Jellyfin Player";
 const METHODS: &[&str] = &[
-    "state", "set_lang", "login", "switch_account", "logout", "save_settings", "set_chrome", "toggle_fullscreen",
+    "state", "set_lang", "login", "quick_start", "quick_poll", "switch_account", "logout", "save_settings", "set_chrome", "toggle_fullscreen",
     "snapshot", "fit_window", "http", "mpv",
 ];
 
@@ -41,6 +41,7 @@ enum Ev {
 struct App {
     cfg: Mutex<Value>,
     jf: Mutex<Option<Jellyfin>>,
+    quick: Mutex<Option<(Jellyfin, String)>>, // Quick Connect under way: client and secret
     fs: AtomicBool,                // fullscreen on/off
     bg: Mutex<Option<String>>,     // theme colour of the title bar
     playing: AtomicBool,           // one player at a time (e.g. Enter pressed twice while mpv starts)
@@ -61,6 +62,14 @@ fn arg_s(a: &[Value], i: usize) -> String {
 }
 fn arg_i(a: &[Value], i: usize) -> i64 {
     a.get(i).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.parse().ok())).unwrap_or(0)
+}
+fn new_device_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+/// Position of the account; Jellyfin user names ignore case.
+fn find_account(cfg: &Value, server: &str, user: &str) -> Option<usize> {
+    cfg["accounts"].as_array()?.iter()
+        .position(|x| x["server"] == server && x["user"].as_str().unwrap_or("").to_lowercase() == user.to_lowercase())
 }
 impl App {
     fn send(&self, ev: Ev) {
@@ -103,6 +112,21 @@ impl App {
         config::save(cfg).map_err(AppError::Other)
     }
 
+    /// Store a signed-in account and activate it; the same account (server + user) is only updated
+    fn add_account(&self, jf: Jellyfin, user: String) -> Res<()> {
+        let mut c = self.cfg.lock().unwrap();
+        let known = find_account(&c, &jf.server, &user);
+        // the name as it was stored: the token in the Credential Manager is filed under it
+        let user = known.and_then(|i| c["accounts"][i]["user"].as_str().map(String::from)).unwrap_or(user);
+        let mut acc = json!({"server": jf.server, "user": user, "user_id": jf.user_id, "device_id": jf.device_id});
+        config::set_token(&mut acc, jf.token.as_deref().unwrap_or(""));
+        let accs = c["accounts"].as_array_mut().unwrap();
+        let i = known.unwrap_or(accs.len());
+        if i < accs.len() { accs[i] = acc } else { accs.push(acc) }
+        self.connect(&mut c, i as i64);
+        self.save(&c)
+    }
+
     fn call(self: &Arc<Self>, m: &str, a: &[Value]) -> Res<Value> {
         Ok(match m {
             "state" => {
@@ -124,27 +148,28 @@ impl App {
                 Value::Null
             }
             "login" => {
-                // Sign in a new account and activate it; the same account (server + user) is only updated
                 let (server, user, pw) = (normalize(&arg_s(a, 0))?, arg_s(a, 1), arg_s(a, 2));
-                let (i, device_id) = {
+                let device_id = {
                     let c = self.cfg.lock().unwrap();
-                    let accs = c["accounts"].as_array().cloned().unwrap_or_default();
-                    // Jellyfin user names ignore case
-                    match accs.iter().position(|x| x["server"] == server.as_str() && x["user"].as_str().unwrap_or("").to_lowercase() == user.to_lowercase()) {
-                        Some(i) => (i, accs[i]["device_id"].as_str().unwrap_or("").to_string()),
-                        None => (accs.len(), uuid::Uuid::new_v4().simple().to_string()),
-                    }
+                    find_account(&c, &server, &user).and_then(|i| c["accounts"][i]["device_id"].as_str().map(String::from))
                 };
-                let mut jf = Jellyfin::new(&server, &device_id, None, "")?;
+                let mut jf = Jellyfin::new(&server, &device_id.unwrap_or_else(new_device_id), None, "")?;
                 jf.login(&user, &pw)?;
-                let mut acc = json!({"server": jf.server, "user": user, "user_id": jf.user_id, "device_id": jf.device_id});
-                config::set_token(&mut acc, jf.token.as_deref().unwrap_or(""));
-                let mut c = self.cfg.lock().unwrap();
-                let accs = c["accounts"].as_array_mut().unwrap();
-                if i < accs.len() { accs[i] = acc } else { accs.push(acc) }
-                self.connect(&mut c, i as i64);
-                self.save(&c)?;
+                self.add_account(jf, user)?;
                 Value::Null
+            }
+            "quick_start" => {
+                let jf = Jellyfin::new(&arg_s(a, 0), &new_device_id(), None, "")?;
+                let (code, secret) = jf.quick_start()?;
+                *self.quick.lock().unwrap() = Some((jf, secret));
+                json!(code)
+            }
+            "quick_poll" => {
+                let (mut jf, secret) = self.quick.lock().unwrap().clone().ok_or(AppError::code("quick_expired"))?;
+                let Some(user) = jf.quick_poll(&secret)? else { return Ok(json!(false)) };
+                self.add_account(jf, user)?;
+                *self.quick.lock().unwrap() = None;
+                json!(true)
             }
             "switch_account" => {
                 let mut c = self.cfg.lock().unwrap();
@@ -374,7 +399,7 @@ fn main() {
     // config from before 0.2 (one account): convert it once
     if cfg["accounts"].as_array().unwrap().is_empty() && cfg["user_id"].is_string() {
         let o = cfg.as_object_mut().unwrap();
-        let mut old = json!({"device_id": uuid::Uuid::new_v4().simple().to_string()});
+        let mut old = json!({"device_id": new_device_id()});
         for k in ["server", "user", "user_id", "device_id", "token"] {
             if let Some(v) = o.remove(k) {
                 old[k] = v;
@@ -384,7 +409,7 @@ fn main() {
         let _ = config::save(&cfg);
     }
     let app = Arc::new(App {
-        cfg: Mutex::new(json!({})), jf: Mutex::new(None), fs: AtomicBool::new(false), bg: Mutex::new(None),
+        cfg: Mutex::new(json!({})), jf: Mutex::new(None), quick: Mutex::new(None), fs: AtomicBool::new(false), bg: Mutex::new(None),
         playing: AtomicBool::new(false), current: Mutex::new(None), closing: AtomicBool::new(false), hwnd, proxy: Mutex::new(event_loop.create_proxy()),
         waiters: Mutex::new(HashMap::new()), next: AtomicU64::new(1),
     });

@@ -19,9 +19,12 @@
   ];
   LIBS.forEach(l => l.items.sort((a, b) => a.name.localeCompare(b.name)));
   let user = { server: 'http://demo.local:8096', user: 'demo' };
+  let polls = 0;
   const impl = {
-    state: () => ({ logged_in: true, ...user, mpv_opts: '' }),
+    state: () => ({ logged_in: true, ...user, mpv_opts: '', accounts: [`${user.user} @ ${user.server}`], active: 0 }),
     login: () => ({}),
+    quick_start: () => { polls = 0; return '482915'; },
+    quick_poll: () => ++polls >= 3, // "entered" after about ten seconds
     logout: () => ({}),
     save_settings: () => ({}),
     set_lang: () => ({}),

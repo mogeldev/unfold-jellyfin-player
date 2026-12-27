@@ -42,6 +42,21 @@
     const raw = await r.text();
     return raw ? JSON.parse(raw) : null;
   }
+  // Sign-in outside Windows. The same account (server + user, case-insensitive) is only updated
+  const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const find = (server, user) => cfg.accounts.findIndex(a => a.server === server && a.user.toLowerCase() === user.toLowerCase());
+  function addAccount(a, user, r) {
+    if (!r?.AccessToken || !r.User?.Id) throw new AppError('auth');
+    let i = find(a.server, user);
+    if (i < 0) i = cfg.accounts.length;
+    cfg.accounts[i] = { ...a, user, token: r.AccessToken, user_id: r.User.Id };
+    cfg.active = i; save();
+  }
+  let quick = null; // Quick Connect under way: { a, secret }
+  // What its addresses answer: 401 = switched off, 404 = the code has expired (after 10 minutes)
+  const quickReq = (...x) => req(...x).catch(e => {
+    throw e.code === 'auth' ? new AppError('quick_off') : e.code === 'server_error' && e.params.code === 404 ? new AppError('quick_expired') : e;
+  });
   const item = (a, id) => req(a, 'GET', `/Users/${a.user_id}/Items/${encodeURIComponent(id)}`);
 
   // Jellyfin descriptions often contain HTML (<br>, <i> …): plain text with line breaks
@@ -121,17 +136,27 @@
     set_lang(lang) { cfg.lang = String(lang).slice(0, 16); save(); },
     save_settings() {}, // player options live in the player's own settings (player_settings)
     player_settings() { window.Android?.playerSettings(); },
-    // Sign in a new account and activate it; the same account (server + user, case-insensitive) is only updated
     async login(server, user, password) {
       server = server.trim().replace(/\/+$/, '');
-      let i = cfg.accounts.findIndex(a => a.server === server && a.user.toLowerCase() === user.toLowerCase());
-      if (i < 0) i = cfg.accounts.length;
-      const a = { server, user, device_id: cfg.accounts[i]?.device_id ||
-        [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('') };
-      const r = await req(a, 'POST', '/Users/AuthenticateByName', null, { Username: user, Pw: password });
-      if (!r?.AccessToken || !r.User?.Id) throw new AppError('auth');
-      cfg.accounts[i] = { ...a, token: r.AccessToken, user_id: r.User.Id };
-      cfg.active = i; save();
+      const a = { server, device_id: cfg.accounts[find(server, user)]?.device_id || newId() };
+      addAccount(a, user, await req(a, 'POST', '/Users/AuthenticateByName', null, { Username: user, Pw: password }));
+    },
+    // Quick Connect: quick_start gives the code to show, quick_poll signs in once it has been entered elsewhere (true)
+    async quick_start(server) {
+      const a = { server: server.trim().replace(/\/+$/, ''), device_id: newId() };
+      const r = await quickReq(a, 'POST', '/QuickConnect/Initiate');
+      if (!r?.Secret || !r.Code) throw new AppError('quick_off');
+      quick = { a, secret: r.Secret };
+      return r.Code;
+    },
+    async quick_poll() {
+      if (!quick) throw new AppError('quick_expired');
+      const { a, secret } = quick;
+      if (!(await quickReq(a, 'GET', '/QuickConnect/Connect', { secret }))?.Authenticated) return false;
+      const r = await req(a, 'POST', '/Users/AuthenticateWithQuickConnect', null, { Secret: secret });
+      addAccount(a, r?.User?.Name || '', r);
+      quick = null;
+      return true;
     },
     switch_account(i) { cfg.active = +i; save(); },
     async logout() {
@@ -174,7 +199,7 @@
   }]));
   if (native) { // accounts, settings and the window belong to the shell
     delete window.WEBAPI.player_settings;
-    for (const k of ['state', 'set_lang', 'save_settings', 'login', 'switch_account', 'logout', 'set_chrome', 'toggle_fullscreen', 'snapshot', 'fit_window'])
+    for (const k of ['state', 'set_lang', 'save_settings', 'login', 'quick_start', 'quick_poll', 'switch_account', 'logout', 'set_chrome', 'toggle_fullscreen', 'snapshot', 'fit_window'])
       window.WEBAPI[k] = native[k];
   }
 })();

@@ -87,11 +87,14 @@ h1{font-size:1.5em;font-weight:var(--hw,600);line-height:1.15;margin-bottom:.3em
 .dlg label{display:flex;flex-direction:column;gap:.3em;color:var(--dim);font-size:.85em}
 .dlg input{font:inherit;padding:.5em;color:var(--fg);background:transparent;border:1px solid var(--line);border-radius:var(--radius)}
 .dlg .inline{display:flex;gap:.6em}
+.dlg .meta{white-space:normal;color:var(--fg)}
+.dlg .qc{font-size:2.6em;line-height:1.3;letter-spacing:.2em;text-align:center;color:var(--fg)}
 .dlg .inline label{min-width:0}
 .dlg select{font:inherit;padding:.5em;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:var(--radius)}
 .dlg .themes{display:flex;flex-wrap:wrap;gap:.4em}
 .dlg .themes .item{padding:.3em .6em;border:1px solid var(--line)}
-.dlg .row{display:flex;gap:.6em}
+.dlg .row{display:flex;flex-wrap:wrap;gap:.6em}
+.dlg .row .play{flex:1 1 auto;width:auto}
 .dlg .alt{background:transparent;color:var(--fg);border-color:var(--line)}
 .err{color:#e5484d;font-size:.85em}
 .play{width:100%;padding:.8em;font:inherit;font-weight:600;cursor:pointer;background:var(--acc);color:var(--acc-fg);border:var(--bw) solid var(--acc);border-radius:var(--radius)}

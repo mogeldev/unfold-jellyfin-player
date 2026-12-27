@@ -69,6 +69,7 @@ web/app.js ──► web/webapi.js  (fetch + localStorage)
 |---------|------|
 | Header | `Authorization: MediaBrowser Client, Device, DeviceId, Version, Token` |
 | Login | `POST /Users/AuthenticateByName {Username, Pw}` → `AccessToken`, `User.Id` |
+| Quick Connect | `POST /QuickConnect/Initiate` → `Code`, `Secret`; `GET /QuickConnect/Connect?secret=` every 3 s until `Authenticated`; `POST /Users/AuthenticateWithQuickConnect {Secret}` → as Login. 401 = switched off on the server, 404 = expired (10 min) |
 | Libraries | `GET /UserViews?userId=` |
 | Contents | `GET /Items?ParentId&Recursive&IncludeItemTypes=Movie,Series,Video&Fields=ProductionYear,SortName&SortBy=SortName` (`Video` = home videos; items with `ExtraType`, i.e. bonus clips, are dropped) |
 | Search | `GET /Items?searchTerm&Recursive&IncludeItemTypes=Movie,Series,Video&Limit=100` |
@@ -85,6 +86,7 @@ Versions: a title with several files has several `MediaSources`; `st.vers` (name
 
 ## Accounts
 - Several accounts: `accounts` in the config (server, user, user_id, own `device_id`, token in the Windows Credential Manager per `user@server`), `active` = the active account. "Account" dialog: click an account to switch, "Add account", "Sign out" (removes the active account). Every account has its own device_id so sign-ins on the same server do not sign each other out. User names are matched case-insensitively (like Jellyfin). Single-account configs from before 0.2 are converted once on start.
+- Quick Connect: `quick_start` / `quick_poll` in `src/main.rs` and `webapi.js` keep the secret, the page only gets the code. The server ties the sign-in to the device_id of the first request, so it always uses a new one, also for an account that is already there.
 - The password is never stored, only the token (Credential Manager, otherwise the config file).
 - The config is written to a temp file and swapped in (no half-written file after a crash); a file that cannot be parsed is kept as `config.json.bad`, one that cannot be read is never written over.
 - Playback: one player at a time (a second Play while mpv runs or starts is ignored). The start report goes to the server only once mpv is running.

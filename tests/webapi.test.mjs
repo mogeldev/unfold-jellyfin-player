@@ -14,7 +14,8 @@ const movie = id => ({ Id: id, Name: id, Type: 'Movie', RunTimeTicks: 72e9, User
     { Type: 'Subtitle', Index: 3, Language: 'en' }, { Type: 'Subtitle', Index: 4, Language: 'de', IsExternal: true, Codec: 'subrip' }] }] });
 
 function load({ windows = false } = {}) {
-  const reports = [], requests = [], played = [], timers = new Set(), window = {};
+  const reports = [], requests = [], played = [], timers = new Set(), window = {}, saved = [];
+  const quick = { status: 200, entered: false }; // the server's side of Quick Connect
   let position = -1;
   function serve(method, path, body) {
     const u = new URL(path, 'http://jf');
@@ -23,6 +24,9 @@ function load({ windows = false } = {}) {
       reports.push([u.pathname.slice('/Sessions/Playing'.length), body.ItemId, body.PositionTicks / 1e7]);
       return null;
     }
+    if (u.pathname === '/QuickConnect/Initiate') return { Code: '123456', Secret: 's3' };
+    if (u.pathname === '/QuickConnect/Connect') return { Authenticated: quick.entered };
+    if (u.pathname === '/Users/AuthenticateWithQuickConnect') return { AccessToken: 'new', User: { Id: 'u1', Name: quick.name || 'Me' } };
     if (u.pathname.endsWith('/PlaybackInfo')) return { PlaySessionId: 'ps' };
     if (u.pathname.startsWith('/Users/u1/Items/')) return movie(u.pathname.split('/').pop());
     if (u.pathname === '/Items') return { Items: [{ Id: 'v', Name: 'Holiday', SortName: 'holiday', Type: 'Video' },
@@ -41,16 +45,17 @@ function load({ windows = false } = {}) {
   }
   vm.runInContext(source, vm.createContext({
     window, location: { hash: '' }, URL, URLSearchParams, AbortSignal, crypto,
-    localStorage: { getItem: () => JSON.stringify({ accounts: [{ ...account, token: 'secret' }] }), setItem() {} },
+    localStorage: { getItem: () => JSON.stringify({ accounts: [{ ...account, token: 'secret' }] }), setItem: (k, v) => saved.push(JSON.parse(v)) },
     setInterval: f => { const t = { f }; timers.add(t); return t; },
     clearInterval: t => timers.delete(t),
     fetch: async (url, o) => {
       const u = new URL(url), data = serve(o.method, u.pathname + u.search, o.body && JSON.parse(o.body));
+      if (u.pathname.startsWith('/QuickConnect') && quick.status !== 200) return { ok: false, status: quick.status };
       return { ok: true, status: 200, text: async () => data ? JSON.stringify(data) : '' };
     },
   }));
   return {
-    api: window.WEBAPI, window, reports, requests, played, timers,
+    api: window.WEBAPI, window, quick, saved, reports, requests, played, timers,
     at: ms => { position = ms; },
     tick: ms => { position = ms; timers.forEach(t => t.f()); },
   };
@@ -125,4 +130,35 @@ test('Windows: the shell gets paths and the report, and sends the reports itself
 test('a sign-in answer without a token is an error', async () => {
   const r = await load().api.login('http://jf:8096', 'other', 'pw');
   assert.deepEqual([r.ok, r.code], [false, 'auth']);
+});
+
+test('Quick Connect: signs in once the code has been entered', async () => {
+  const app = load();
+  assert.equal((await app.api.quick_start('http://jf:8096/')).data, '123456');
+  assert.equal((await app.api.quick_poll()).data, false);
+  assert.equal(app.saved.length, 0);
+  app.quick.entered = true;
+  assert.equal((await app.api.quick_poll()).data, true);
+  const { accounts, active } = app.saved.at(-1); // 'Me' is the known account 'me': updated, not added
+  assert.deepEqual([accounts.length, active, accounts[0].token, accounts[0].user_id], [1, 0, 'new', 'u1']);
+  assert.notEqual(accounts[0].device_id, 'd1'); // the one the code was asked for with
+  assert.equal((await app.api.quick_poll()).code, 'quick_expired'); // used up
+});
+
+test('Quick Connect: another user becomes a second, active account', async () => {
+  const app = load();
+  Object.assign(app.quick, { entered: true, name: 'Other' });
+  await app.api.quick_start('http://jf:8096');
+  await app.api.quick_poll();
+  const { accounts, active } = app.saved.at(-1);
+  assert.deepEqual([accounts.map(a => a.user), active], [['me', 'Other'], 1]);
+});
+
+test('Quick Connect: switched off and expired have their own messages', async () => {
+  const app = load();
+  await app.api.quick_start('http://jf:8096');
+  app.quick.status = 404;
+  assert.equal((await app.api.quick_poll()).code, 'quick_expired');
+  app.quick.status = 401;
+  assert.equal((await app.api.quick_start('http://jf:8096')).code, 'quick_off');
 });

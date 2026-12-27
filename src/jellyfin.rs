@@ -34,6 +34,15 @@ pub fn normalize(server: &str) -> Res<String> {
     Ok(if s.contains("://") { s.to_string() } else { format!("http://{s}") })
 }
 
+/// What the Quick Connect addresses answer: 401 = switched off, 404 = the code has expired (after 10 minutes)
+fn quick_err(e: AppError) -> AppError {
+    match e {
+        AppError::Code("auth", _) => AppError::code("quick_off"),
+        AppError::Code("server_error", p) if p["code"] == 404 => AppError::code("quick_expired"),
+        e => e,
+    }
+}
+
 #[derive(Clone)]
 pub struct Jellyfin {
     pub server: String,
@@ -104,13 +113,36 @@ impl Jellyfin {
 
     // ---- Account ----
     pub fn login(&mut self, user: &str, password: &str) -> Res<()> {
-        let r = self.req("POST", "/Users/AuthenticateByName", Some(json!({"Username": user, "Pw": password})))?;
+        self.sign_in("/Users/AuthenticateByName", json!({"Username": user, "Pw": password})).map(|_| ())
+    }
+
+    /// Quick Connect: (code to show, secret to ask with)
+    pub fn quick_start(&self) -> Res<(String, String)> {
+        let r = self.req("POST", "/QuickConnect/Initiate", None).map_err(quick_err)?;
+        match (r["Code"].as_str(), r["Secret"].as_str()) {
+            (Some(code), Some(secret)) => Ok((code.into(), secret.into())),
+            _ => Err(AppError::code("quick_off")),
+        }
+    }
+
+    /// Signs in once the code has been entered elsewhere and returns the user name; None = not yet
+    pub fn quick_poll(&mut self, secret: &str) -> Res<Option<String>> {
+        let r = self.req("GET", &format!("/QuickConnect/Connect?secret={secret}"), None).map_err(quick_err)?;
+        if r["Authenticated"] != true {
+            return Ok(None);
+        }
+        self.sign_in("/Users/AuthenticateWithQuickConnect", json!({"Secret": secret})).map(Some)
+    }
+
+    /// Takes over token and user id, returns the user name
+    fn sign_in(&mut self, path: &str, body: Value) -> Res<String> {
+        let r = self.req("POST", path, Some(body))?;
         let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
         let (Some(token), Some(user_id)) = (text(&r["AccessToken"]), text(&r["User"]["Id"])) else {
             return Err(AppError::code("auth"));
         };
         (self.token, self.user_id) = (Some(token), user_id);
-        Ok(())
+        Ok(text(&r["User"]["Name"]).unwrap_or_default())
     }
 
     pub fn logout(&self) {
@@ -138,5 +170,50 @@ mod tests {
         let jf = Jellyfin::new("host:8096", "d", None, "u").unwrap();
         assert_eq!(jf.url("/Videos/1/stream?static=true").unwrap(), "http://host:8096/Videos/1/stream?static=true");
         assert!(jf.url("@other.example/x").is_err());
+    }
+
+    /// Answers one request per entry (status, body) and returns the request lines.
+    fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let t = std::thread::spawn(move || {
+            answers.into_iter().map(|(status, body)| {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0; 4096];
+                let n = s.read(&mut buf).unwrap();
+                write!(s, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                // a request body may still be on its way: closing now would reset the connection
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+                let _ = s.read(&mut [0; 4096]);
+                String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string()
+            }).collect()
+        });
+        (addr, t)
+    }
+
+    #[test]
+    fn quick_connect() {
+        let (addr, t) = serve(vec![
+            (200, r#"{"Code":"123456","Secret":"s3"}"#),
+            (200, r#"{"Authenticated":false}"#),
+            (200, r#"{"Authenticated":true}"#),
+            (200, r#"{"AccessToken":"tok","User":{"Id":"u1","Name":"Me"}}"#),
+            (404, ""),
+            (401, ""),
+        ]);
+        let mut jf = Jellyfin::new(&addr, "d", None, "").unwrap();
+        let (code, secret) = jf.quick_start().unwrap();
+        assert_eq!((code.as_str(), secret.as_str()), ("123456", "s3"));
+        assert_eq!(jf.quick_poll(&secret).unwrap(), None);
+        assert_eq!(jf.quick_poll(&secret).unwrap().as_deref(), Some("Me"));
+        assert_eq!((jf.token.as_deref(), jf.user_id.as_str()), (Some("tok"), "u1"));
+        assert!(matches!(jf.quick_poll(&secret), Err(AppError::Code("quick_expired", _))));
+        assert!(matches!(jf.quick_start(), Err(AppError::Code("quick_off", _))));
+        let lines = t.join().unwrap();
+        assert_eq!(lines[0], "POST /QuickConnect/Initiate HTTP/1.1");
+        assert_eq!(lines[1], "GET /QuickConnect/Connect?secret=s3 HTTP/1.1");
+        assert_eq!(lines[3], "POST /Users/AuthenticateWithQuickConnect HTTP/1.1");
     }
 }

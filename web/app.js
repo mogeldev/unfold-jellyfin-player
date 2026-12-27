@@ -18,9 +18,10 @@
   setPad(touch && !matchMedia('(any-pointer: coarse)').matches);
   const APP = 'Unfold – Jellyfin Player';
   // Backend errors arrive as a code (+ params) and are translated here
+  const fail = r => new Error(r.code ? t('err_' + r.code, r.params) : r.error);
   const call = async (n, ...a) => {
     const r = await raw[n](...a);
-    if (!r.ok) throw new Error(r.code ? t('err_' + r.code, r.params) : r.error);
+    if (!r.ok) throw fail(r);
     return r.data;
   };
 
@@ -92,18 +93,20 @@
   };
   // langs: language choice in the dialog; a click closes it with { __lang }, the caller rebuilds it
   // keys: [[heading, [[key, text], …]], …] (help); such a dialog also closes with Esc
-  function form(title, fields, { submit = t('ok'), cancel = null, note = '', error = '', themes = false, langs = false, accounts = null, out = '', keys = null } = {}) {
+  // code: shown large (Quick Connect); until: the dialog also closes when this promise settles; submit null: no such button
+  function form(title, fields, { submit = t('ok'), cancel = null, note = '', error = '', themes = false, langs = false, accounts = null, out = '', keys = null, code = '', until = null } = {}) {
     return new Promise(res => {
       const d = document.createElement('div'), before = document.activeElement;
       d.className = 'dlg';
-      d.innerHTML = `<form><div class="h">${esc(title)}</div>${note ? `<div class="meta block">${esc(note)}</div>` : ''}
+      d.innerHTML = `<form><div class="h">${esc(title)}</div>${note ? `<div class="meta">${esc(note)}</div>` : ''}
+        ${code ? `<div class="qc">${esc(code)}</div>` : ''}
         ${fieldsHtml(fields)}
-        ${themes ? `<div class="themes">${THEMES.map(n => `<a class="item${n === theme ? ' on' : ''}" data-th="${n}">${n}</a>`).join('')}</div>` : ''}
-        ${langs ? `<div class="themes">${I18N.languages().map(l => `<a class="item${l.code === I18N.lang ? ' on' : ''}" data-lang="${l.code}">${esc(l.name)}</a>`).join('')}</div>` : ''}
         ${accounts ? `<div class="accs">${accounts.list.map((n, i) => `<a class="item${i === accounts.on ? ' on' : ''}" data-acc="${i}">${esc(n)}</a>`).join('')}</div>` : ''}
         ${keys ? keys.map(([h, rows]) => `<div class="kh">${esc(h)}</div>` + rows.map(([k, s]) => `<div class="kr"><kbd>${esc(k)}</kbd><span>${esc(s)}</span></div>`).join('')).join('') : ''}
         ${error ? `<div class="err">${esc(error)}</div>` : ''}
-        <div class="row"><button class="play" type="submit">${esc(submit)}</button>${out ? `<button class="play alt" type="button" data-out>${esc(out)}</button>` : ''}${cancel ? `<button class="play alt" type="button" data-x>${esc(cancel)}</button>` : ''}</div></form>`;
+        <div class="row">${submit ? `<button class="play" type="submit">${esc(submit)}</button>` : ''}${out ? `<button class="play alt" type="button" data-out>${esc(out)}</button>` : ''}${cancel ? `<button class="play alt" type="button" data-x>${esc(cancel)}</button>` : ''}</div>
+        ${themes ? `<div class="themes">${THEMES.map(n => `<a class="item${n === theme ? ' on' : ''}" data-th="${n}">${n}</a>`).join('')}</div>` : ''}
+        ${langs ? `<div class="themes">${I18N.languages().map(l => `<a class="item${l.code === I18N.lang ? ' on' : ''}" data-lang="${l.code}">${esc(l.name)}</a>`).join('')}</div>` : ''}</form>`;
       document.body.append(d);
       const f = d.querySelector('form');
       (f.querySelector('input') || f.querySelector('button')).focus();
@@ -111,13 +114,14 @@
         setTheme(a.dataset.th);
         d.querySelectorAll('[data-th]').forEach(b => b.classList.toggle('on', b === a));
       }));
-      const done = v => { d.remove(); if (pad && app.contains(before)) hold(before); res(v); };
+      const done = v => { if (!d.isConnected) return; d.remove(); if (pad && app.contains(before)) hold(before); res(v); };
       d.querySelectorAll('[data-lang]').forEach(a => a.addEventListener('click', () =>
         done({ ...Object.fromEntries(new FormData(f)), __lang: a.dataset.lang })));
       f.addEventListener('submit', e => { e.preventDefault(); done(Object.fromEntries(new FormData(f))); });
       d.querySelectorAll('[data-acc]').forEach(a => a.addEventListener('click', () => done({ __acc: +a.dataset.acc })));
-      d.querySelector('[data-out]')?.addEventListener('click', () => done({ __out: true }));
+      d.querySelector('[data-out]')?.addEventListener('click', () => done({ ...Object.fromEntries(new FormData(f)), __out: true }));
       d.querySelector('[data-x]')?.addEventListener('click', () => done(null));
+      until?.then(() => done(null), () => done(null));
       if (keys) d.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); done(null); } });
     });
   }
@@ -131,6 +135,26 @@
   async function setLang(code) {
     I18N.set(code);
     try { await call('set_lang', I18N.lang); } catch (_) {}
+  }
+  // Quick Connect: show the code until it has been entered on a device that is signed in. false = cancelled
+  async function quickConnect(server) {
+    const code = await call('quick_start', server);
+    let open = true, asking = false; // asking stays true once there is a result
+    const poll = (async () => {
+      for (;;) {
+        await new Promise(r => setTimeout(r, 3000));
+        if (!open) return false;
+        asking = true;
+        const r = await raw.quick_poll();
+        if (r.ok && r.data) return true;
+        if (!r.ok && r.code !== 'unreachable') throw fail(r); // a network that drops out for a moment does not end it
+        if (!open) return false;
+        asking = false;
+      }
+    })();
+    await form(t('quick'), [], { note: t('quick_note'), code, submit: null, cancel: t('cancel'), until: poll });
+    open = false;
+    return asking ? poll : false; // cancelled while a question was under way: it may have signed in
   }
   // canCancel (add account): cancelling returns false
   async function login(st = {}, canCancel = false) {
@@ -146,7 +170,7 @@
         { k: 'host', label: t('server'), value: p.host, row: 'srv', flex: 3 },
         { k: 'port', label: t('port'), value: p.port, row: 'srv', flex: 1 },
         { k: 'user', label: t('user'), value: p.user },
-        { k: 'password', label: t('password'), type: 'password' }], { submit: t('sign_in'), cancel: canCancel ? t('cancel') : null, error, themes: true, langs: true });
+        { k: 'password', label: t('password'), type: 'password' }], { submit: t('sign_in'), cancel: canCancel ? t('cancel') : null, out: t('quick'), error, themes: true, langs: true });
       if (!v) return false;
       p = { proto: v.proto, host: v.host, port: v.port, user: v.user };
       if (v.__lang) { await setLang(v.__lang); error = ''; continue; } // rebuild the dialog in the new language, keeping the input
@@ -154,7 +178,13 @@
       const box = v.host.trim(), typed = /^https?(?=:\/\/)/i.exec(box)?.[0].toLowerCase();
       const [, host, own, path] = box.replace(/^https?:\/\//i, '').match(/^([^\/:]*)(:\d+)?[^\/]*(.*)$/); // path: server behind a base URL (host/jellyfin)
       const port = own || (typed === 'https' || !v.port.trim() ? '' : ':' + v.port.trim()); // the port box starts with 8096, an http port
-      try { await call('login', `${typed || v.proto}://${host}${port}${path}`, v.user, v.password); return true; } catch (e) { error = e.message; }
+      if (!host) { error = t('err_no_server'); continue; }
+      const server = `${typed || v.proto}://${host}${port}${path}`;
+      try {
+        if (!v.__out) { await call('login', server, v.user, v.password); return true; }
+        if (await quickConnect(server)) return true;
+        error = '';
+      } catch (e) { error = e.message; }
     }
   }
 
