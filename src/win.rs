@@ -14,6 +14,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
@@ -64,6 +65,20 @@ pub fn set_fullscreen_frame(hwnd: isize, on: bool, bg: Option<&str>) {
     } else if let Some(bg) = bg {
         set_chrome(hwnd, bg, bg);
     }
+}
+
+/// Calls `f` whenever the user comes back from another app (UI thread; once per app: `f` is never freed). tao's Focused
+/// event and WM_ACTIVATE do not do: the keyboard focus sits in the WebView, so they do not come again after the start.
+pub fn on_activate(hwnd: isize, f: Box<dyn Fn()>) {
+    unsafe extern "system" fn subclass(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, f: usize) -> LRESULT {
+        unsafe {
+            if msg == WM_ACTIVATEAPP && wp != 0 {
+                (*(f as *const Box<dyn Fn()>))();
+            }
+            DefSubclassProc(hw, msg, wp, lp)
+        }
+    }
+    unsafe { SetWindowSubclass(h(hwnd), Some(subclass), 1, Box::into_raw(Box::new(f)) as usize) };
 }
 
 static FIT: AtomicU64 = AtomicU64::new(0);

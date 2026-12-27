@@ -388,6 +388,9 @@ fn main() {
         playing: AtomicBool::new(false), current: Mutex::new(None), closing: AtomicBool::new(false), hwnd, proxy: Mutex::new(event_loop.create_proxy()),
         waiters: Mutex::new(HashMap::new()), next: AtomicU64::new(1),
     });
+    // back from another window: the page loads what is new on the server
+    let a = app.clone();
+    win::on_activate(hwnd, Box::new(move || a.eval("window.onAppFocus && window.onAppFocus()".into())));
     let active = cfg["active"].as_i64().unwrap_or(0);
     app.connect(&mut cfg, active);
     *app.cfg.lock().unwrap() = cfg;

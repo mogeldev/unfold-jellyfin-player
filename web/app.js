@@ -271,8 +271,10 @@
     if (!it && lib < 0) return wait;
     const tok = nav, n = ++reloads;
     const [d, list] = await Promise.all([it && call('detail', it.id), listItems(), wait]);
-    if (tok !== nav || n !== reloads) return; // something else was opened in the meantime
+    // something else was opened in the meantime, or a column is being dragged
+    if (tok !== nav || n !== reloads || document.body.classList.contains('dragging')) return;
     items = list;
+    focusSearch = !!document.activeElement?.matches('.q'); // the search field is rebuilt: keep the cursor in it
     if (!d || unplayable(d)) it = null;
     else {
       const old = target();
@@ -286,8 +288,13 @@
     }
     render();
   }
-  // Android keeps the page alive in the background for days: coming back to the app loads what is new on the server
+  // The app stays open for days: coming back to it loads what is new on the server
   if (touch) document.addEventListener('visibilitychange', guard(async () => { if (!document.hidden) await reload(); }));
+  // Windows: called by src/main.rs, the page itself is never hidden, not even minimized. The delay lets the click that
+  // brought the window to the front land first; while the page turn of a video is up, onPlaybackEnded reloads.
+  window.onAppFocus = guard(async () => {
+    if (!document.querySelector('.flip')) await reload(new Promise(r => setTimeout(r, 300)));
+  });
 
   // After mpv ends: reload the watched state
   window.onPlaybackEnded = guard(async (frame, fs) => {
