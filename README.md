@@ -1,5 +1,7 @@
 # Unfold – Jellyfin Player
 
+[![Build Status](https://github.com/mogeldev/unfold-jellyfin-player/actions/workflows/build.yml/badge.svg)](https://github.com/mogeldev/unfold-jellyfin-player/actions/workflows/build.yml)
+
 A lean desktop player for [Jellyfin](https://jellyfin.org). It only shows your library; playback is done by an embedded mpv (libmpv). No video code of its own, no transcoding.
 
 - 5 columns: libraries → content → details → episodes → tracks / play

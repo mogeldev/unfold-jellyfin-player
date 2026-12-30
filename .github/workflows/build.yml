@@ -1,0 +1,97 @@
+name: Build Unfold
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache libmpv
+        uses: actions/cache@v6
+        with:
+          path: lib/libmpv-2.dll
+          key: libmpv-${{ hashFiles('tools/fetch_libmpv.ps1') }}
+
+      - name: Download libmpv
+        shell: pwsh
+        run: if (-not (Test-Path lib/libmpv-2.dll)) { ./tools/fetch_libmpv.ps1 }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { throw 'Inno Setup is missing' }
+
+      - name: Build installer and portable zip
+        shell: pwsh
+        run: ./tools/make_installer.ps1
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Unfold-windows-x64
+          path: installer/out/*
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Set version
+        shell: bash
+        run: echo "VERSION=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Build release APKs
+        working-directory: android
+        run: bash gradlew assembleRelease
+
+      - name: Check native libraries
+        run: python3 tools/check_native.py android/app/build/outputs/apk/release "$ANDROID_NDK_LATEST_HOME"
+
+      - name: Collect APKs
+        run: |
+          mkdir -p dist
+          for apk in android/app/build/outputs/apk/release/app-*-release.apk; do
+            abi=${apk##*/app-}
+            cp "$apk" "dist/Unfold-$VERSION-android-${abi%-release.apk}.apk"
+          done
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Unfold-android
+          path: dist/
+          if-no-files-found: error
