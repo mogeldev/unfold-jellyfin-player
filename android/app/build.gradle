@@ -11,7 +11,7 @@ android {
         minSdk 24
         // shortcut: 34 keeps the system bars outside the WebView; 35+ draws edge to edge and needs inset handling first
         targetSdk 34
-        versionCode 13
+        versionCode 14
         versionName appVersion
     }
     buildFeatures { buildConfig true } // VERSION_NAME for MainActivity.version()
@@ -25,13 +25,24 @@ android {
         reset()
         include 'arm64-v8a', 'armeabi-v7a', 'x86_64'
     }
+    // The Gradle property unfold.keystore names a properties file outside the repo with the release key
+    def keystoreFile = providers.gradleProperty('unfold.keystore').orNull?.with { file(it) }
+    if (keystoreFile) {
+        def p = new Properties()
+        keystoreFile.withInputStream { p.load(it) }
+        signingConfigs.create('release') {
+            storeFile new File(keystoreFile.parentFile, p.storeFile)
+            storePassword p.storePassword
+            keyAlias p.keyAlias
+            keyPassword p.keyPassword
+        }
+    }
     buildTypes {
         release {
             minifyEnabled true // the player's Compose UI makes an unshrunk APK ~130 MB
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../mpvkt/app/proguard-rules.pro', 'proguard-rules.pro'
-            // shortcut: signed with the debug key of the build machine, like unfold-mpv's preview builds;
-            // set up a release keystore before updates must install across machines
-            signingConfig signingConfigs.debug
+            // without the release key (CI, other machines): the debug key, so the APK stays installable
+            signingConfig signingConfigs.findByName('release') ?: signingConfigs.debug
         }
     }
     sourceSets.main.assets.srcDirs = ['../../web'] // the same frontend as the desktop app, no copy
