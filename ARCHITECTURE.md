@@ -16,7 +16,9 @@ At start only column 1 is shown; column 2 appears after clicking a library, the 
 
 Coming back to the app reloads the open list and title, so new episodes show up; the selected episode is kept by its id (`reload()` in `app.js`, also used after playback). The trigger is `visibilitychange` on Android and `WM_ACTIVATEAPP` on Windows (`win::on_activate` → `window.onAppFocus`), where the page is never hidden.
 
-Keyboard: ←→ switch column, ↑↓ select, a letter jumps within the list (column 2), Enter = play, F11 = fullscreen. `/` opens the search (all libraries, movies and series, hits by relevance); Enter/↓ opens the first result, Esc closes. `?` (or "Help" at the bottom of column 1) shows all keys, for the library and during playback.
+After playback a finished episode (the server says watched) hands over to the next one, also across seasons (`nextEpisode()`).
+
+Keyboard: ←→ switch column, ↑↓ select, a letter jumps within the list (column 2), Enter = play, F11 = fullscreen. The highlight moves at once; while a key is held only the row it stops at is opened (`ahead` in `app.js`). In column 5 ↑↓ move a marker through the tracks, Enter picks the marked one and plays if it is already picked. `/` opens the search (all libraries, movies and series, hits by relevance); Enter/↓ opens the first result, Esc closes. `?` (or "Help" at the bottom of column 1) shows all keys, for the library and during playback.
 
 Letter bar (0-9, A–Z, … if needed) at the top of column 2: a click filters the list to that initial (Ä counts as A), clicking again clears the filter. Groups without entries are dimmed; the bar is hidden while searching.
 
@@ -82,11 +84,12 @@ web/app.js ──► web/webapi.js  (fetch + localStorage)
 
 Versions: a title with several files has several `MediaSources`; `st.vers` (names) and `st.ver` (index) come with the tracks, `tracks(id, ver)` loads the tracks of another version and `play(…, colors, ver)` streams that `MediaSourceId` (also for its external subtitles). The Android `webapi.js` does the same.
 
-"Watched" is set by the server from the Stopped report; afterwards the frontend reloads (`onPlaybackEnded`). Resume: `UserData.PlaybackPositionTicks` → `mpv --start`.
+"Watched" is set by the server from the Stopped report; afterwards the frontend reloads (`onPlaybackEnded`). On Windows the library is shown before that, as soon as mpv has closed (`onPlayerClosed`): a server that does not answer must not hold it up. Resume: `UserData.PlaybackPositionTicks` → `mpv --start`.
 
 ## Accounts
 - Several accounts: `accounts` in the config (server, user, user_id, own `device_id`, token in the Windows Credential Manager per `user@server`), `active` = the active account. "Account" dialog: click an account to switch, "Add account", "Sign out" (removes the active account). Every account has its own device_id so sign-ins on the same server do not sign each other out. User names are matched case-insensitively (like Jellyfin). Single-account configs from before 0.2 are converted once on start.
 - Quick Connect: `quick_start` / `quick_poll` in `src/main.rs` and `webapi.js` keep the secret, the page only gets the code. The server ties the sign-in to the device_id of the first request, so it always uses a new one, also for an account that is already there.
+- Expired session: a 401 opens the sign-in dialog with server and user filled in (`signInAgain()` in `app.js`).
 - The password is never stored, only the token (Credential Manager, otherwise the config file).
 - The config is written to a temp file and swapped in (no half-written file after a crash); a file that cannot be parsed is kept as `config.json.bad`, one that cannot be read is never written over.
 - Playback: one player at a time (a second Play while mpv runs or starts is ignored). The start report goes to the server only once mpv is running.

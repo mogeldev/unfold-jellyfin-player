@@ -140,8 +140,8 @@ html.touch{--fs:16px;--n:3}
 }
 .touch .dlg .inline label:has(select){flex:none!important} /* protocol select at its natural width, else it is cut off on a phone */
 .next{margin-top:1em}
-/* Remote control (html.pad, app.js): the focused element is the cursor, in a colour that stands out in every theme, also on a selected row */
-.pad :focus{outline:3px solid #ffb000;outline-offset:-2px}
+/* Remote control (html.pad, app.js): the focused element is the cursor, in a colour that stands out in every theme, also on a selected row; .at: the same for the keyboard in column 5 */
+.pad :focus,#app .item.at{outline:3px solid #ffb000;outline-offset:-2px}
 .pad .az{position:static}
 .pad .poster{float:left;width:7.5em;margin:0 1em .6em 0}
 .pad [data-act=help],.pad .note{display:none}

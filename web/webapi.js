@@ -105,7 +105,7 @@
     // The playback report; the position is added when it is sent
     const info = { ItemId: id, MediaSourceId: msId, PlaySessionId: psid, PlayMethod: 'DirectStream', CanSeek: true, // IsPaused is added when it is sent
       ...(runtime ? { RunTimeTicks: runtime } : {}) };
-    if (native) { // the shell starts mpv, reports the position and calls window.onPlaybackEnded
+    if (native) { // the shell starts mpv, reports the position and calls window.onPlayerClosed and onPlaybackEnded
       unwrap(await native.mpv({ path, subs, title, ...tracks, start: resume / 1000, report: info }, colors));
       return {};
     }
@@ -128,7 +128,7 @@
     // "Watched" is decided by the server from the position.
     window.onPlayerResult = async pos => {
       await endSession?.(pos);
-      window.onPlaybackEnded?.(null, false);
+      window.onPlaybackEnded?.(id);
     };
     return {};
   }

@@ -18,7 +18,7 @@
   setPad(touch && !matchMedia('(any-pointer: coarse)').matches);
   const APP = 'Unfold – Jellyfin Player';
   // Backend errors arrive as a code (+ params) and are translated here
-  const fail = r => new Error(r.code ? t('err_' + r.code, r.params) : r.error);
+  const fail = r => Object.assign(new Error(r.code ? t('err_' + r.code, r.params) : r.error), { code: r.code });
   const call = async (n, ...a) => {
     const r = await raw[n](...a);
     if (!r.ok) throw fail(r);
@@ -33,7 +33,7 @@
     toast.textContent = msg; toast.classList.add('show');
     clearTimeout(toast.t); toast.t = setTimeout(() => toast.classList.remove('show'), ms);
   };
-  const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { say(t('error', { msg: e.message }), 7000); } };
+  const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { if (e.code === 'auth') signInAgain(e.message); else say(t('error', { msg: e.message }), 7000); } };
 
   // ---- Theme ----
   const THEMES = ['terminal', 'nord', 'blueprint', 'oled'];
@@ -156,9 +156,17 @@
     open = false;
     return asking ? poll : false; // cancelled while a question was under way: it may have signed in
   }
-  // canCancel (add account): cancelling returns false
-  async function login(st = {}, canCancel = false) {
-    let error = '';
+  // The server no longer takes the token (expired, or revoked there). One dialog, however many requests failed
+  let signing = false;
+  async function signInAgain(error) {
+    if (signing || document.querySelector('.dlg')) { say(t('error', { msg: error }), 7000); return; }
+    signing = true;
+    try { if (await login(await call('state'), true, error)) await home(); }
+    catch (e) { say(t('error', { msg: e.message }), 7000); }
+    finally { signing = false; }
+  }
+  // canCancel (add account, expired session): cancelling returns false
+  async function login(st = {}, canCancel = false, error = '') {
     let p = { proto: 'http', host: '', port: '8096', user: st.user || '' };
     try {
       const u = new URL(st.server);
@@ -190,6 +198,9 @@
 
   // ---- State ----
   let fcol = 'c1', keynav = false; // focused column for the keyboard
+  let ahead = null, rest; // row the arrow keys have reached but that is not open yet: { attr, v, nav }; timer that opens it
+  let track = ''; // column 5: row of the keyboard cursor ('a.1'), '' = none
+  let showEp = false; // scroll column 4 to the selected episode with the next render
   // Search: runs across all libraries, results appear in column 2 instead of the library list
   let searchOn = false, query = '', searching = false, focusSearch = false, searchToken = 0, searchTimer;
   let letter = null; // active letter filter ('0-9', 'A'…'Z', '…') in the library list
@@ -222,7 +233,7 @@
     change();
     const now = sel;
     try { await ensureTracks(); } catch (e) {
-      if (tok === nav && sel === now) [si, ei, sel] = old;
+      if (tok === nav && sel === now) { [si, ei, sel] = old; render(); }
       throw e;
     }
   }
@@ -240,6 +251,12 @@
     searchOn = false; query = ''; letter = null; lib = i; items = list; it = null;
     render();
   });
+
+  // Another account or a new sign-in: back to the list of libraries
+  async function home() {
+    nav++; lib = -1; items = []; it = null; searchOn = false; query = '';
+    libs = await guard(call)('libraries') || []; render(); // unreachable server: still draw, "Account" must stay usable
+  }
 
   // ---- Search ----
   const listItems = () => searchOn ? (query.trim() ? call('search', query.trim()) : []) : call('items', libs[lib].id);
@@ -327,12 +344,22 @@
 
   // Load what is open again and keep the selection. wait: something to finish before the new data is drawn
   let reloads = 0; // only the newest reload counts: an older answer may lack the watched state
+  let ended = ''; // id of what has ended and not been looked at by reload() yet
+  // Watched to the end: on to the next episode. After the last special nothing follows
+  function nextEpisode() {
+    const s = it.seasons[si], n = s.eps[ei + 1] ? [si, ei + 1] : s.n && it.seasons[si + 1] ? [si + 1, 0] : null;
+    if (!n) return;
+    [si, ei] = n; resetSel(); showEp = true;
+  }
   async function reload(wait) {
     if (!it && lib < 0) return wait;
     const tok = nav, n = ++reloads;
     const [d, list] = await Promise.all([it && call('detail', it.id), listItems(), wait]);
     // something else was opened in the meantime, or a column is being dragged
-    if (tok !== nav || n !== reloads || document.body.classList.contains('dragging')) return;
+    if (n !== reloads) return;
+    const done = ended;
+    ended = '';
+    if (tok !== nav || document.body.classList.contains('dragging')) return;
     items = list;
     focusSearch = !!document.activeElement?.matches('.q'); // the search field is rebuilt: keep the cursor in it
     if (!d || unplayable(d)) it = null;
@@ -343,28 +370,34 @@
         const s = d.seasons.findIndex(x => x.eps.some(e => e.id === old.id));
         if (s < 0) pick();
         else { si = s; ei = d.seasons[s].eps.findIndex(e => e.id === old.id); target().st = old.st; }
+        if (target().id === done && target().seen) nextEpisode();
       }
-      await ensureTracks();
     }
-    render();
+    try { if (it) await ensureTracks(); } finally { render(); } // without the tracks too: Play plays what is shown
   }
   // The app stays open for days: coming back to it loads what is new on the server
   if (touch) document.addEventListener('visibilitychange', guard(async () => { if (!document.hidden) await reload(); }));
   // Windows: called by src/main.rs, the page itself is never hidden, not even minimized. The delay lets the click that
-  // brought the window to the front land first; while the page turn of a video is up, onPlaybackEnded reloads.
+  // brought the window to the front land first; while the page turn of a video is up, nothing is loaded: onPlaybackEnded does it.
   window.onAppFocus = guard(async () => {
     wake();
     if (!document.querySelector('.flip')) await reload(new Promise(r => setTimeout(r, 300)));
   });
 
-  // After mpv ends: reload the watched state
+  // Windows, as soon as mpv has closed: back to the library, without waiting for the server
   // failed: mpv could not open the video
-  window.onPlaybackEnded = guard(async (frame, fs, failed) => {
+  let turning = null; // the page turn back
+  window.onPlayerClosed = (frame, fs, failed) => {
     wake(); // no input reached the page during the video
     if (failed) say(t('play_failed'), 7000);
     fsOn = !!fs; // fullscreen may have been toggled in the video: update the switch
     app.querySelector('[data-fs]')?.classList.toggle('swon', fsOn);
-    await reload(pageBack(frame));
+    turning = pageBack(frame);
+  };
+  // Once the server has the last position (or did not answer): reload the watched state. id: what was played, null if it failed
+  window.onPlaybackEnded = guard(async id => {
+    ended = id;
+    await reload(turning);
   });
 
   // ---- Render ----
@@ -435,7 +468,7 @@
     const title = it.type === 'movie' ? it.name : `S${it.seasons[si].n}E${cur.n} · ${cur.t}`;
     // 'subs_off': the last subtitle entry is always “Off”, the text comes from the language file
     const list = (k, label) => `<div class="h">${label}</div>` + (k === 'ver' ? cur.st.vers : cur.st?.[k] || []).map((n, i, arr) =>
-      `<a class="item${sel[k] === i ? ' on' : ''}" data-st="${k}.${i}"><span>${esc(k === 's' && i === arr.length - 1 ? t('subs_off') : n)}</span><span class="mark">${sel[k] === i ? '●' : ''}</span></a>`).join('');
+      `<a class="item${sel[k] === i ? ' on' : ''}${track === `${k}.${i}` ? ' at' : ''}" data-st="${k}.${i}"><span>${esc(k === 's' && i === arr.length - 1 ? t('subs_off') : n)}</span><span class="mark">${sel[k] === i ? '●' : ''}</span></a>`).join('');
     return `<div class="d"><h1>${esc(title)}</h1><div class="meta">${it.type === 'series' ? esc(it.name) + ' · ' : ''}${esc(cur.min)} ${t('min')}</div></div>` +
       (cur.st?.vers ? list('ver', t('version')) : '') + list('v', t('video')) + list('a', t('audio')) + list('s', t('subtitles')) +
       `<div class="foot"><button class="play" data-play>${t('play')}</button><div class="note">${t('play_note')}</div></div>`;
@@ -469,10 +502,11 @@
   function finish(keep, added) {
     layout(added);
     app.querySelectorAll('.col').forEach(c => c.scrollTop = keep[c.classList[1]] || 0);
-    if (touch && added.includes(4)) { // a series was opened: start at the selected episode, not at season 1
-      const c4 = app.querySelector('.c4');
+    const c4 = app.querySelector('.c4');
+    if (c4 && (showEp || (touch && added.includes(4)))) { // on to the next episode, or a series was opened: show it, not season 1
       c4.scrollTop = c4.querySelector('.item.on').offsetTop - c4.clientHeight / 2;
     }
+    showEp = false;
     if (!app.querySelector('.col.' + fcol)) fcol = 'c1';
     if (pad) holdAfterRender();
     else if (touch && go) app.scrollTo({ left: app.querySelector('.c' + go)?.offsetLeft, behavior: 'smooth' });
@@ -484,6 +518,7 @@
       if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
       focusSearch = false;
     }
+    if (ahead) markRow(ahead.attr, ahead.v);
     if (keynav) { fc.querySelector('.item.on')?.scrollIntoView({ block: 'nearest' }); keynav = false; }
   }
 
@@ -572,7 +607,36 @@
     }, true);
   }
 
-  // ---- Keyboard: ←→ column, ↑↓ selection, a letter jumps in the list, Enter = play ----
+  // ---- Keyboard: ←→ column, ↑↓ selection, a letter jumps in the list, Enter = play (column 5: first picks the marked track) ----
+  // The highlight moves at once; a held key opens only the row it stops at. Opening every row on the way would drop each
+  // answer for the next question, and nothing would move
+  function markRow(attr, v) {
+    app.querySelectorAll(`.item.on[data-${attr}]`).forEach(x => x.classList.remove('on'));
+    const x = app.querySelector(`.item[data-${attr}="${v}"]`);
+    x?.classList.add('on');
+    return x;
+  }
+  // Highlight back on what is really open
+  function dropAhead() {
+    clearTimeout(rest);
+    if (!ahead) return;
+    const { attr } = ahead;
+    ahead = null;
+    markRow(attr, { lib, item: it ? items.findIndex(x => x.id === it.id) : -1, ep: `${si}.${ei}` }[attr]);
+  }
+  async function openAhead() {
+    const a = ahead, x = a.nav === nav && app.querySelector(`.item[data-${a.attr}="${a.v}"]`), f = fcol;
+    if (x) {
+      const opened = onClick({ target: x });
+      fcol = f; // ←→ may have moved on already
+      await opened;
+    }
+    if (ahead === a) dropAhead();
+  }
+  function setTrack(v) {
+    track = v;
+    app.querySelectorAll('.c5 [data-st]').forEach(x => x.classList.toggle('at', x.dataset.st === v));
+  }
   document.addEventListener('keydown', e => {
     if (e.key === 'F11') { e.preventDefault(); app.querySelector('[data-fs]')?.click(); return; }
     if (document.querySelector('.dlg') || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -584,10 +648,24 @@
     if (k === 'ArrowLeft' || k === 'ArrowRight') {
       e.preventDefault();
       fcol = cols[Math.max(0, Math.min(cols.length - 1, cols.indexOf(fcol) + (k === 'ArrowRight' ? 1 : -1)))];
-      markFocus(); // nothing else changes
+      markFocus(); setTrack(''); // nothing else changes
       return;
     }
-    if (k === 'Enter') { e.preventDefault(); app.querySelector('[data-play]')?.click(); return; }
+    if (k === 'Enter') {
+      e.preventDefault();
+      if (ahead || e.repeat) return; // column 5 does not show the highlighted title yet
+      const x = track && app.querySelector(`.c5 [data-st="${track}"]`);
+      if (x && !x.classList.contains('on')) onClick({ target: x });
+      else app.querySelector('[data-play]')?.click();
+      return;
+    }
+    if (fcol === 'c5' && (k === 'ArrowDown' || k === 'ArrowUp')) {
+      e.preventDefault();
+      const rows = [...app.querySelectorAll('.c5 [data-st]')], i = rows.findIndex(x => x.dataset.st === track) + (k === 'ArrowDown' ? 1 : -1);
+      const x = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      if (x) { setTrack(x.dataset.st); x.scrollIntoView({ block: 'nearest' }); }
+      return;
+    }
     if (!attr) return;
     const els = [...app.querySelectorAll(`.col.${fcol} [data-${attr}]`)];
     let i = els.findIndex(x => x.classList.contains('on'));
@@ -597,7 +675,12 @@
       i = els.findIndex(x => sortName(items[x.dataset.item]).toUpperCase().startsWith(k.toUpperCase())); // among the rows shown
       if (i < 0) return;
     } else return;
-    e.preventDefault(); keynav = true; els[i]?.click();
+    e.preventDefault();
+    if (!els[i]) return;
+    clearTimeout(rest);
+    ahead = { attr, v: els[i].dataset[attr], nav };
+    markRow(attr, ahead.v).scrollIntoView({ block: 'nearest' });
+    if (e.repeat) rest = setTimeout(openAhead, 150); else openAhead();
   });
 
   // ---- Column widths: automatic to fit the content (fit-content, capped).
@@ -684,7 +767,8 @@
   });
 
   // ---- Clicks ----
-  app.addEventListener('click', guard(async e => {
+  app.addEventListener('click', e => { dropAhead(); setTrack(''); onClick(e); });
+  const onClick = guard(async e => { // also called by the keyboard, with { target }
     const q = a => e.target.closest(`[data-${a}]`);
     let x;
     go = q('lib') || e.target.closest('[data-act=search]') ? 2 : q('item') ? 3 : q('ep') ? 5 : 0;
@@ -722,8 +806,7 @@
         else if (v.__out) await call('logout');
         else if (!(await login({ server: st.server }, true))) return;
         if (!(await call('state')).logged_in) await login();
-        nav++; lib = -1; items = []; it = null; searchOn = false; query = '';
-        libs = await guard(call)('libraries') || []; render(); // unreachable server: still draw, "Account" must stay usable
+        await home();
         return;
       } else {
         const EMB = t('play_embedded'), EXT = t('play_external');
@@ -754,7 +837,7 @@
       return;
     } else return;
     render();
-  }));
+  });
 
   app.addEventListener('change', e => {
     if (e.target.matches('[data-theme-sel]')) { setTheme(e.target.value); render(); }
@@ -765,7 +848,6 @@
     const st = await call('state');
     I18N.set(st.lang || I18N.detect()); // saved language, otherwise the system language
     if (!st.logged_in) await login(st);
-    libs = await guard(call)('libraries') || []; // unreachable server: still draw, "Account" must stay usable
-    render();
+    await home();
   })();
 })();

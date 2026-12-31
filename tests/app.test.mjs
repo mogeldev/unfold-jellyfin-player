@@ -62,6 +62,117 @@ beforeEach(async () => {
   throw new Error('the page did not start');
 });
 
+// Loads the page as on Windows: with a window that follows the columns, so without the touch layout and remote control
+async function desktop() {
+  await send('Page.enable'); // the script below is ignored without it
+  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source:
+    `let m; Object.defineProperty(window, 'MOCK', { get: () => m, set: v => { m = v; m.fit_window = async () => ({ ok: true }); } });` });
+  await send('Page.navigate', { url: `${PAGE}?${n}#mock` });
+  for (let i = 0; i < 100 && !await page(`return !!window.MOCK?.fit_window && !!$('[data-lib]')`).catch(() => false); i++) await wait(50);
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  assert.equal(await page(`return document.documentElement.classList.contains('touch')`), false);
+}
+// A held key: the first press and its repeats, faster than the server answers
+async function holdKey(key, times) {
+  for (let i = 0; i < times; i++) await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: KEYS[key], autoRepeat: i > 0 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: KEYS[key] });
+}
+
+test('keyboard: a held arrow key moves at once and opens only where it stops', async () => {
+  await desktop();
+  await page(`$('[data-lib="0"]').click(); await wait(100); $('[data-item="0"]').click(); await wait(100);
+    window.asked = []; const detail = MOCK.detail; MOCK.detail = async id => { asked.push(id); await wait(300); return detail(id); };`);
+  await holdKey('ArrowDown', 5);
+  assert.equal(await page(`return $('.c2 .item.on').dataset.item`), '5'); // before any answer
+  await page(`window.played = null; MOCK.play = async id => { played = id; return { ok: true, data: {} }; }`);
+  await press('Enter'); // column 5 still shows the old title
+  assert.equal(await page(`return played`), null);
+  const r = await page(`await wait(700); return { on: $('.c2 .item.on').dataset.item, shown: $('.c3 h1').textContent, asked }`);
+  assert.deepEqual(r, { on: '5', shown: 'Metropolis', asked: ['m:Blade Runner', 'm:Metropolis'] });
+  await press('Enter');
+  assert.equal(await page(`return played`), 'm:Metropolis');
+});
+
+test('keyboard: when a title does not open, the highlight goes back to the one that is shown', async () => {
+  await desktop();
+  await page(`$('[data-lib="0"]').click(); await wait(100); $('[data-item="0"]').click(); await wait(100);
+    MOCK.detail = async () => ({ ok: false, code: 'unreachable', params: { reason: 'x' } });`);
+  await press('ArrowDown');
+  assert.deepEqual(await page(`return [...document.querySelectorAll('.c2 .item.on')].map(x => x.dataset.item)`), ['0']);
+});
+
+test('keyboard: episodes can be held through too', async () => {
+  await desktop();
+  await page(`$('[data-lib="1"]').click(); await wait(100); $('[data-item="0"]').click(); await wait(100);
+    const tracks = MOCK.tracks; MOCK.tracks = async (...a) => { await wait(200); return tracks(...a); };`);
+  await press('ArrowRight');
+  await holdKey('ArrowDown', 4);
+  assert.deepEqual(await page(`await wait(700); return [$('.c4 .item.on').dataset.ep, $('.c5 h1').textContent]`), ['1.8', 'S2E9 · Episode 9']);
+});
+
+test('keyboard: tracks are marked with the arrows, picked with Enter, played with Enter again', async () => {
+  await desktop();
+  await page(`$('[data-lib="0"]').click(); await wait(100); $('[data-item="3"]').click(); await wait(100);
+    window.played = null; MOCK.play = async (id, v, a, s, c, ver) => { played = [v, a, s, ver]; return { ok: true, data: {} }; }`); // Dune: two versions
+  const at = () => page(`return $('.c5 .at')?.dataset.st`);
+  await press('ArrowRight', 'ArrowDown', 'ArrowDown');
+  assert.equal(await at(), 'ver.1');
+  await press('Enter');
+  assert.deepEqual(await page(`return [$('.c5 [data-st^=ver].on').dataset.st, played]`), ['ver.1', null]);
+  assert.equal(await at(), 'ver.1'); // the whole page was drawn again
+  await press('ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown'); // past the video tracks, which stay as they are
+  assert.equal(await at(), 'a.1');
+  await press('Enter');
+  assert.equal(await page(`return played`), null);
+  await press('Enter');
+  assert.deepEqual(await page(`return played`), [0, 1, 3, 1]);
+});
+
+test('a finished episode leads to the next one, one that was left early does not', async () => {
+  const r = await page(`
+    $('[data-lib="1"]').click(); await wait(100); $('[data-item="0"]').click(); await wait(100);
+    const eps = (await MOCK.detail('s:Breaking Bad')).data.seasons, on = () => $('.c4 .item.on').dataset.ep, got = [];
+    const end = async () => { const [s, e] = on().split('.'); await window.onPlaybackEnded(eps[s].eps[e].id); got.push(on()); };
+    await end();                                      // left early
+    eps[1].eps[4].seen = true; await window.onAppFocus(); got.push(on()); // marked as watched elsewhere: nothing was played
+    await end();                                      // finished
+    $('[data-ep="0.6"]').click(); await wait(100); await end();   // last one of season 1
+    $('[data-ep="1.12"]').click(); await wait(100); eps[1].eps[12].seen = true; await end(); // the very last one
+    return got;`);
+  assert.deepEqual(r, ['1.4', '1.4', '1.5', '1.0', '1.12']);
+});
+
+test('leaving the player shows the library again before the server has answered', async () => {
+  await desktop();
+  const r = await page(`
+    const c = document.createElement('canvas'); c.width = c.height = 2;
+    const image = c.toDataURL('image/jpeg'), state = MOCK.state;
+    MOCK.snapshot = async () => ({ ok: true, data: image });
+    MOCK.state = async () => { const r = await state(); Object.assign(r.data, { can_embed: true, embed: true }); return r; };
+    MOCK.play = async () => ({ ok: true, data: {} });
+    $('[data-lib="0"]').click(); await wait(100); $('[data-item="0"]').click(); await wait(100);
+    $('[data-play]').click(); await wait(1500);
+    const covered = !!$('.flip');
+    window.onPlayerClosed(image, false, false); await wait(1500); // onPlaybackEnded has not come yet
+    const free = !$('.flip');
+    (await MOCK.detail('m:Alien')).data.seen = true; await window.onPlaybackEnded('m:Alien');
+    return { covered, free, seen: $('[data-item="0"]').classList.contains('seen') };`);
+  assert.deepEqual(r, { covered: true, free: true, seen: true });
+});
+
+test('an expired session asks for the password, for the same account', async () => {
+  const r = await page(`
+    let expired = true, last; const libraries = MOCK.libraries, items = MOCK.items;
+    MOCK.items = async id => expired ? { ok: false, code: 'auth', params: {} } : items(id);
+    MOCK.login = async (server, user) => { last = [server, user]; expired = false; return { ok: true, data: {} }; };
+    $('[data-lib="0"]').click(); $('[data-lib="1"]').click(); await wait(100);
+    const dialogs = document.querySelectorAll('.dlg').length, error = !!$('.dlg .err');
+    $('.dlg [type=submit]').click(); await wait(100);
+    const open = !!$('.dlg'); $('[data-lib="0"]').click(); await wait(100);
+    return { dialogs, error, last, open, items: document.querySelectorAll('[data-item]').length };`);
+  assert.deepEqual(r, { dialogs: 1, error: true, last: ['http://demo.local:8096', 'demo'], open: false, items: 8 });
+});
+
 test('a series opens at the first unwatched episode', async () => {
   const shown = await page(`$('[data-lib="1"]').click(); await wait(100); $('[data-item="0"]').click(); await wait(100); return $('.c5 h1').textContent`);
   assert.equal(shown, 'S2E5 · Episode 5'); // season 1 and four episodes of season 2 are watched
@@ -131,5 +242,5 @@ test('Quick Connect: the code is shown until it has been entered', async () => {
 });
 
 test('a video that could not be opened says so', async () => {
-  assert.match(await page(`await window.onPlaybackEnded(null, false, true); return $('.toast.show').textContent`), /could not be opened|nicht geöffnet/);
+  assert.match(await page(`window.onPlayerClosed(null, false, true); return $('.toast.show').textContent`), /could not be opened|nicht geöffnet/);
 });

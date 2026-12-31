@@ -316,13 +316,15 @@ impl App {
                     app.send(Ev::ShowWeb(true));
                 }
                 app.playing.store(false, Ordering::SeqCst);
+                // the library comes back at once: a server that does not answer holds up the report for 15 s or more
+                let img = frame.lock().unwrap().take();
+                app.eval(format!("window.onPlayerClosed && window.onPlayerClosed({}, {}, {failed})", json!(img), app.fs.load(Ordering::SeqCst)));
                 {
                     let mut ended = ended.lock().unwrap();
                     *ended = true;
                     jf.report("Stopped", &info, pos, false);
                 }
-                let img = frame.lock().unwrap().take();
-                app.eval(format!("window.onPlaybackEnded && window.onPlaybackEnded({}, {}, {failed})", json!(img), app.fs.load(Ordering::SeqCst)));
+                app.eval(format!("window.onPlaybackEnded && window.onPlaybackEnded({})", if failed { &Value::Null } else { &info["ItemId"] }));
                 if app.closing.load(Ordering::SeqCst) {
                     app.send(Ev::Exit);
                 }
