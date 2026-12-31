@@ -76,7 +76,10 @@ jobs:
 
       - name: Build release APKs
         working-directory: android
-        run: bash gradlew assembleRelease
+        # one after the other: packaging failed when both were built at once, probably for lack of memory
+        run: |
+          bash gradlew assembleMobileRelease --stacktrace
+          bash gradlew assembleTvRelease --stacktrace
 
       - name: Check native libraries
         run: python3 tools/check_native.py android/app/build/outputs/apk/mobile/release "$ANDROID_NDK_LATEST_HOME" # the TV APKs have the same ones

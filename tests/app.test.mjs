@@ -142,7 +142,10 @@ test('a finished episode leads to the next one, one that was left early does not
   assert.deepEqual(r, ['1.4', '1.4', '1.5', '1.0', '1.12']);
 });
 
-test('leaving the player shows the library again before the server has answered', async () => {
+test('leaving the player shows the library again before the server has answered', async t => {
+  // Windows on the CI machines asks for reduced motion, and then there is no page turn
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  t.after(() => send('Emulation.setEmulatedMedia', { features: [] }));
   await desktop();
   const r = await page(`
     const c = document.createElement('canvas'); c.width = c.height = 2;
