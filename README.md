@@ -20,7 +20,10 @@ Windows 10/11 is the main platform (written in Rust, WebView2, mpv embedded in t
 From [Releases](https://github.com/mogeldev/unfold-jellyfin-player/releases/latest):
 - `Unfold-Setup-<version>.exe`: Windows 10/11 (64-bit) installer (per user, no admin rights)
 - `Unfold-<version>-portable.zip`: unzip anywhere and start `Unfold\Unfold.exe`; settings are kept in `%APPDATA%\unfold`
-- `Unfold-<version>-android-<abi>.apk`: Android 7+, Android TV 7+ and Fire TV with Fire OS 6+ (experimental); most phones need `arm64-v8a`, older ones and many TV sticks `armeabi-v7a`. Android System WebView must be version 88 or newer. Fire TV sticks with Vega OS cannot run Android apps
+- `Unfold-<version>-android-<abi>.apk`: phones and tablets with Android 7+ (experimental); most need `arm64-v8a`, older ones `armeabi-v7a`
+- `Unfold-<version>-android-tv-<abi>.apk`: Android TV 7+ and Fire TV with Fire OS 6+ (experimental); many TV sticks need `armeabi-v7a`. It installs over the phone version and keeps the sign-in. Fire TV sticks with Vega OS cannot run Android apps
+
+On Android, the system's WebView must be version 88 or newer.
 
 ### Windows Defender warning
 
@@ -52,12 +55,12 @@ winget install JRSoftware.InnoSetup
 
 The same UI in a WebView; one column fills the screen on a phone, two in landscape or on a tablet in portrait (tap to move on, swipe or Back to go back). Playback is done by [unfold-mpv](https://github.com/mogeldev/unfold-mpv) (an mpvKt fork), built into the app as a git submodule: the chosen tracks, resume, touch controls and the player's own settings (Settings → Player settings).
 
-On a TV the same APK works with the remote: arrows move the orange frame, OK opens or plays, Back goes one column left. During playback ←→ seek, OK pauses, ↑↓ bring up the controls.
+The TV version has the same UI, used with the remote: arrows move the orange frame, resting on a title shows its cover and description, OK opens or plays, Back goes one column left. During playback ←→ seek, OK pauses, ↑↓ bring up the controls.
 
 ```
 git submodule update --init     # android/mpvkt
 cd android
-./gradlew assembleRelease       # needs the Android SDK (ANDROID_HOME); one APK per ABI in app/build/outputs/apk/release/
+./gradlew assembleRelease       # needs the Android SDK (ANDROID_HOME); APKs per ABI in app/build/outputs/apk/mobile/release/ and …/tv/release/
 ```
 
 ## More

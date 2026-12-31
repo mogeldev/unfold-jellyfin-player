@@ -19,6 +19,12 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    // Phones and TVs get their own APKs. Same applicationId and key: either one installs over the other and keeps the sign-in
+    flavorDimensions = ['device']
+    productFlavors {
+        mobile { dimension 'device' }
+        tv { dimension 'device' } // src/tv: launcher entry and banner
+    }
     // One APK per ABI (mpv is ~25 MB per ABI): current phones, older 32-bit phones, the emulator
     splits.abi {
         enable true

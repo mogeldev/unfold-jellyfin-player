@@ -22,6 +22,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - run: ./gradlew assembleDebug
+      - run: ./gradlew assembleMobileDebug
         working-directory: android
-      - run: python3 tools/check_native.py android/app/build/outputs/apk/debug "$ANDROID_NDK_LATEST_HOME"
+      - run: python3 tools/check_native.py android/app/build/outputs/apk/mobile/debug "$ANDROID_NDK_LATEST_HOME"

@@ -2,9 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Android TV and Fire TV: no touchscreen; leanback is optional, the same APK runs on phones -->
-    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <!-- What only the TV build needs is in src/tv/AndroidManifest.xml -->
     <!-- The application class (App) and the player activities come from mpvkt; name, icon and theme stay Unfold's.
          usesCleartextTraffic: Jellyfin servers in the home network usually speak plain http.
          enableOnBackInvokedCallback=false: mpvkt turns it on, then Android 13+ would skip MainActivity.onBackPressed
@@ -12,7 +10,6 @@
     <application
         android:label="Unfold"
         android:icon="@drawable/icon"
-        android:banner="@drawable/banner"
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:enableOnBackInvokedCallback="false"
@@ -29,7 +26,6 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
         <!-- mpvkt's own entry points: no second launcher icon, and Unfold does not offer itself as a video player

@@ -243,6 +243,24 @@
     if (unplayable(d)) return say(t('no_results'));
     it = d; pick(); await ensureTracks(); render();
   });
+  // Remote control: the cursor rests on a title. Shows it beside the list; the cursor stays where it is
+  let peekTimer;
+  const peek = guard(async row => {
+    const here = () => document.activeElement === row;
+    if (!here()) return;
+    const tok = ++nav, d = await call('detail', items[row.dataset.item].id);
+    if (tok !== nav || !here()) return; // moved on, or OK was pressed
+    if (unplayable(d)) return say(t('no_results'));
+    it = d; pick(); renderDetail(); // the text does not wait for the tracks
+    await ensureTracks();
+    if (tok === nav) renderTracks();
+  });
+  app.addEventListener('focusin', e => {
+    clearTimeout(peekTimer);
+    const i = e.target.dataset.item;
+    if (!pad || i === undefined || items[i].id === it?.id || !matchMedia('(min-width:601px)').matches) return; // narrower: one column fills the screen
+    peekTimer = setTimeout(peek, 300, e.target);
+  });
   const selectLib = guard(async i => {
     const tok = ++nav;
     searchToken++; searching = false; // a search still under way must not replace the library list
@@ -427,6 +445,7 @@
       return hd + `<a class="item${it && x.id === it.id ? ' on' : ''}${x.seen ? ' seen' : ''}" data-item="${i}"><span>${esc(x.name)}</span><span class="mark">${x.type === 'series' ? t('series') : esc(x.year)}</span></a>`;
     }).join('');
   }
+  const section = ([n, c]) => `<section class="col c${n}">${c}</section>`;
   function render() {
     held = pad ? keyOf(document.activeElement) : ''; // the rebuild drops the focus
     const keep = Object.fromEntries([...app.querySelectorAll('.col')].map(c => [c.classList[1], c.scrollTop]));
@@ -441,7 +460,6 @@
     const c2 = (searchOn
       ? `<div class="h sh"><input class="q" size="14" placeholder="${esc(t('search_placeholder'))}" value="${esc(query)}" spellcheck="false" autocomplete="off"></div>`
       : `<div class="h">${esc(libs[lib]?.name)} · ${letter ? shownCount() + '/' : ''}${items.length}</div>`) + `<div class="lst">${listHtml()}</div>`;
-    const section = ([n, c]) => `<section class="col c${n}">${c}</section>`;
     const old = [...app.querySelectorAll('.col')].map(c => [c, c.getBoundingClientRect(), c.scrollTop]);
     const before = new Set(old.map(([c]) => colNo(c)));
     // Columns that are added unfold (not on the very first build); columns that go away fold shut
@@ -454,12 +472,27 @@
     };
     // Columns appear step by step: only 1 at first, 2 after a library click, all after an entry click
     if (!it) { commit(lib < 0 && !searchOn ? [[1, c1]] : [[1, c1], [2, c2]]); return; }
+    commit([[1, c1], [2, c2], ...detailCols()]);
+  }
+  // Columns 3 to 5: details, episodes (series only), tracks
+  function detailCols() {
     const c3 = `<div class="d"><div class="poster" style="--hue:${hue(it.name)};${it.poster ? `background-image:url('${esc(it.poster)}')` : ''}"></div><h1>${esc(it.name)}</h1>
       <div class="meta">${esc(it.year)} · ${it.type === 'movie' ? esc(it.min) + ' ' + t('min') : t('seasons', { n: it.seasons.length })}${it.seen ? ' · ' + t('watched') : ''}</div>${!touch ? '' : it.type === 'series' ? `<button class="play next" data-go="4">${t('episodes')}</button>` : `<button class="play next" data-go="5">${t('audio')} · ${t('subtitles')}</button>`}<p>${esc(it.ov)}</p></div>`; // touch: the way on from this column
     const c4 = it.type !== 'series' ? '' : `<div class="h">${t('episodes')}</div>` + it.seasons.map((s, a) =>
       `<div class="letter">${esc(t('season', { n: s.n }))}</div>` + s.eps.map((e, b) =>
         `<a class="item${a === si && b === ei ? ' on' : ''}${e.seen ? ' seen' : ''}" data-ep="${a}.${b}"><span>${e.seen ? '✓' : '○'} ${esc(e.n)}. ${esc(e.t)}</span><span class="meta">${esc(e.min)} ${t('min')}</span></a>`).join('')).join('');
-    commit([[1, c1], [2, c2], [3, c3], ...(it.type === 'series' ? [[4, c4]] : []), [5, tracksHtml()]]);
+    return [[3, c3], ...(it.type === 'series' ? [[4, c4]] : []), [5, tracksHtml()]];
+  }
+  // Another title without a new list: render() would rebuild that too, slow for a big library on a TV
+  function renderDetail() {
+    const old = app.querySelectorAll('.c3,.c4,.c5'), parts = detailCols();
+    old.forEach(c => c.remove());
+    app.insertAdjacentHTML('beforeend', parts.map(section).join(''));
+    shownId = it.id;
+    markRow('item', items.findIndex(x => x.id === it.id));
+    layout(old.length ? [] : parts.map(p => p[0])); // the page turn only when the columns are new, not for every title
+    showEpisode();
+    hold(document.activeElement);
   }
 
   // Column 5: tracks and Play
@@ -499,13 +532,14 @@
   }
 
   const markFocus = () => app.querySelectorAll('.col').forEach(c => c.classList.toggle('focus', c.classList.contains(fcol)));
+  function showEpisode() {
+    const c4 = app.querySelector('.c4');
+    if (c4) c4.scrollTop = c4.querySelector('.item.on').offsetTop - c4.clientHeight / 2;
+  }
   function finish(keep, added) {
     layout(added);
     app.querySelectorAll('.col').forEach(c => c.scrollTop = keep[c.classList[1]] || 0);
-    const c4 = app.querySelector('.c4');
-    if (c4 && (showEp || (touch && added.includes(4)))) { // on to the next episode, or a series was opened: show it, not season 1
-      c4.scrollTop = c4.querySelector('.item.on').offsetTop - c4.clientHeight / 2;
-    }
+    if (showEp || (touch && added.includes(4))) showEpisode(); // on to the next episode, or a series was opened: show it, not season 1
     showEp = false;
     if (!app.querySelector('.col.' + fcol)) fcol = 'c1';
     if (pad) holdAfterRender();
@@ -545,7 +579,8 @@
     e.focus({ preventScroll: true });
     const c = e.closest('.col');
     if (!c) { e.scrollIntoView({ block: 'nearest' }); return; }
-    const l = c.offsetLeft, r = l + c.offsetWidth - app.clientWidth;
+    const l = c.offsetLeft, edge = x => x.offsetLeft + x.offsetWidth - app.clientWidth;
+    const c3 = c.matches('.c2') && app.querySelector('.c3'), r = c3 && edge(c3) <= l ? edge(c3) : edge(c); // the list: with the details beside it
     if (l < app.scrollLeft || r > app.scrollLeft) app.scrollTo({ left: l < app.scrollLeft ? l : r, behavior: 'smooth' });
     if (e === c || c.classList.contains('unfolding')) return; // the page turn distorts the positions
     const a = e.getBoundingClientRect(), b = c.getBoundingClientRect(), m = 90; // keeps the neighbours in view and clears the Play foot
@@ -767,7 +802,7 @@
   });
 
   // ---- Clicks ----
-  app.addEventListener('click', e => { dropAhead(); setTrack(''); onClick(e); });
+  app.addEventListener('click', e => { clearTimeout(peekTimer); dropAhead(); setTrack(''); onClick(e); });
   const onClick = guard(async e => { // also called by the keyboard, with { target }
     const q = a => e.target.closest(`[data-${a}]`);
     let x;

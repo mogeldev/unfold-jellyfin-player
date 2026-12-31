@@ -1,4 +1,4 @@
-"""Generates assets/icon.ico, icon.png and icon.svg and the TV banner (android/app/src/main/res/drawable-xhdpi/banner.png): four columns unfolding to the right (getting wider),
+"""Generates assets/icon.ico, icon.png and icon.svg and the TV banner (android/app/src/tv/res/drawable-xhdpi/banner.png): four columns unfolding to the right (getting wider),
 the last one with a play triangle. Usage: python tools/make_icon.py  (needs: pip install pillow)"""
 from pathlib import Path
 
@@ -52,7 +52,7 @@ OUT.mkdir(exist_ok=True)
 render(1024).save(OUT / "icon.png")
 render(256).save(OUT / "icon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
 (OUT / "icon.svg").write_text(svg(), encoding="utf-8")
-TV = OUT.parent / "android/app/src/main/res/drawable-xhdpi"
+TV = OUT.parent / "android/app/src/tv/res/drawable-xhdpi"
 TV.mkdir(exist_ok=True)
 banner().save(TV / "banner.png")
 print("OK ->", OUT)

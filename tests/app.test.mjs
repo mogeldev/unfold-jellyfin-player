@@ -232,6 +232,37 @@ test('remote control: from the library to Play and back', async () => {
   assert.equal(await page(`return window.goBack()`), false); // nothing left: the app closes
 });
 
+test('remote control: resting on a title shows its details, the cursor stays in the list', async () => {
+  const view = () => page(`return { at: document.activeElement.textContent.trim().slice(0, 6), shown: $('.c3 h1')?.textContent, on: $('.c2 .item.on')?.dataset.item,
+    beside: !!$('.c3') && $('.c3').getBoundingClientRect().right <= innerWidth + 1 && $('.c2').getBoundingClientRect().left >= -1 }`);
+  await page(`window.asked = []; const detail = MOCK.detail; MOCK.detail = async id => { asked.push(id); return detail(id); };`);
+  await press('ArrowDown');
+  await page(`$('[data-lib="0"]').focus()`);
+  await press('Enter');
+  await wait(600);
+  assert.deepEqual(await view(), { at: 'Alien1', shown: 'Alien', on: '0', beside: true }); // the first title, as soon as the library is open
+  await page(`window.row = $('[data-item="0"]')`);
+  await holdKey('ArrowDown', 4);
+  await wait(600);
+  assert.deepEqual(await view(), { at: 'Heat19', shown: 'Heat', on: '4', beside: true });
+  assert.deepEqual(await page(`return [asked, row.isConnected]`), [['m:Alien', 'm:Heat'], true]); // not those on the way; the list was not rebuilt
+  assert.equal(await page(`return $('.c5 [data-st^=s].on')?.dataset.st`), 's.3'); // the server's default subtitle is marked
+  await press('Enter');
+  assert.equal(await page(`return document.activeElement.textContent.trim()`), '▶ Play');
+});
+
+test('remote control: with room for two columns the details are next to the list; a series has its episodes and tracks', async () => {
+  await send('Emulation.setDeviceMetricsOverride', { width: 860, height: 480, deviceScaleFactor: 1, mobile: false });
+  try {
+    await press('ArrowDown');
+    await page(`$('[data-lib="1"]').focus()`);
+    await press('Enter');
+    await wait(1200);
+    const r = await page(`const x = s => Math.round($(s).getBoundingClientRect().left); return [x('.c2'), x('.c3'), $('.c4 .item.on').dataset.ep, !!$('.c5 [data-st]'), document.activeElement.dataset.item]`);
+    assert.deepEqual(r, [0, 430, '1.4', true, '0']);
+  } finally { await send('Emulation.clearDeviceMetricsOverride'); }
+});
+
 test('Quick Connect: the code is shown until it has been entered', async () => {
   const r = await page(`
     MOCK.quick_poll = async () => ({ ok: true, data: true });
